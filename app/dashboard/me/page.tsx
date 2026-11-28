@@ -16,6 +16,7 @@ import { useTranslation } from "@/lib/i18n/use-translation"
 import { useMobileHeaderRight } from "@/lib/stores/mobile-header"
 import { useStoredMediaUrl } from "@/lib/storage/media"
 import { loadAvatarImage } from "@/lib/storage/avatar"
+import { requestUserThemeChange } from "@/lib/theme/theme-switch"
 import { logoutActiveProvider, reloginActiveProvider } from "@/providers/provider-service"
 import { useStudentInfo } from "@/providers/hooks"
 import { checkRateLimit, recordLoginAttempt, rateLimitMessage } from "@/lib/rate-limit"
@@ -31,7 +32,7 @@ export default function MePage() {
   const router = useRouter()
   const username = useAuthStore((s) => s.username)
   const { t } = useTranslation()
-  const { theme, setTheme, systemTheme } = useTheme()
+  const { theme, systemTheme } = useTheme()
 
   const [mounted, setMounted] = useState(false)
 
@@ -42,11 +43,14 @@ export default function MePage() {
   const isSystem = theme === "system"
   const effectiveTheme = isSystem ? systemTheme : theme
 
-  function handleThemeToggle() {
+  function handleThemeToggle(event: React.MouseEvent<HTMLButtonElement>) {
+    // 从按钮底边中点出发开始液体过渡
+    const rect = event.currentTarget.getBoundingClientRect()
+    const origin = { x: rect.left + rect.width / 2, y: rect.bottom }
     if (isSystem) {
-      setTheme("light")
+      requestUserThemeChange("light", origin)
     } else {
-      setTheme(theme === "light" ? "dark" : "light")
+      requestUserThemeChange(theme === "light" ? "dark" : "light", origin)
     }
   }
 
@@ -57,6 +61,7 @@ export default function MePage() {
         size="icon-sm"
         onClick={handleThemeToggle}
         aria-label={t("app.theme")}
+        data-liquid-origin="toggle"
       >
         {effectiveTheme === "dark" ? <Moon className="size-4" /> : <Sun className="size-4" />}
       </Button>
@@ -237,7 +242,7 @@ export default function MePage() {
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <section className="flex flex-col gap-2">
+    <section data-liquid-layout-section="" className="flex flex-col gap-2">
       <h2 className="px-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">
         {title}
       </h2>
@@ -261,6 +266,7 @@ function LinkCard({ items }: { items: ReadonlyArray<NavItem> }) {
           <Link
             key={item.href}
             href={item.href}
+            data-liquid-layout-row=""
             className={cn(
               "flex items-center gap-3 py-3 transition-colors active:bg-muted/60",
               idx > 0 && "border-t border-border"

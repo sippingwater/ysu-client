@@ -85,7 +85,7 @@ export default function RootLayout({
                       <BackgroundImage />
                       <BackButtonHandler />
                       {!harmonyBuild && <DeepLinkHandler />}
-                      {!harmonyBuild && <NotifyProvider />}
+                      <NotifyProvider />
                       {children}
                       <Toaster />
                       <MFAModal />

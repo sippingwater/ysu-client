@@ -20,6 +20,8 @@ import { useBackLayer } from "@/hooks/use-back-handler"
 import { isCapacitor } from "@/lib/native/platform"
 import { isHarmony } from "@/lib/native/harmony"
 import { YsuFile } from "@/lib/native/ysu-file"
+import { acquireSkbirdImage, releaseSkbirdImage } from "@/lib/extras/skbird/image-store"
+import { cn } from "@/lib/utils"
 
 /** 关闭动画时长，与过渡类 duration 匹配 */
 const LIGHTBOX_TRANSITION_MS = 200
@@ -350,6 +352,7 @@ function Lightbox({ url, alt, onClose }: { url: string; alt: string; onClose: ()
           <SkbirdImage
             url={url}
             alt={alt}
+            eager
             className={`max-h-[90vh] max-w-[92vw] object-contain transition-opacity duration-200 ${
               shown ? "opacity-100" : "opacity-0"
             }`}
@@ -412,6 +415,9 @@ function SaveSheet({
  * 例外：Android/Web 的 HTTPS 直链直接用 <img> 加载。
  * Harmony 的外部图片统一经过原生通道转为 blob，兼容包内 CSP 与资源拦截。
  *
+ * 加载经共享加载器（image-store.ts）：按 URL 去重、限流并发、缓存对象 URL。
+ * 默认懒加载：距视口约 400px 才发起请求；eager（大图查看器等交互内场景）立即加载。
+ *
  * zoomable：点击打开全屏查看器。桌面端点击/滚轮以光标为焦点缩放、拖拽平移；
  * 移动端双击缩放、捏合缩放、单指拖动；点击空白处或 Esc 关闭。
  * 原生端（Capacitor）触屏长按图片弹出抽屉确认后保存到系统相册（Web 端用浏览器自带的长按菜单）。
@@ -423,55 +429,80 @@ export function SkbirdImage({
   className,
   zoomable = false,
   zoomUrl,
+  eager = false,
 }: {
   url: string
   alt: string
   className?: string
   zoomable?: boolean
   zoomUrl?: string
+  /** 立即加载；默认进入视口附近才发起请求。 */
+  eager?: boolean
 }) {
   const [src, setSrc] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
   const [zoomed, setZoomed] = useState(false)
+  const [visible, setVisible] = useState(eager)
+  const placeholderRef = useRef<HTMLDivElement | null>(null)
   const direct = !isHarmony() && url.startsWith("https://")
 
+  // 懒加载门控：占位元素接近视口（约 400px）后才经原生通道拉取
   useEffect(() => {
-    if (direct) return
+    if (visible || direct) return
+    const holder = placeholderRef.current
+    if (!holder) return
+    const observer = new IntersectionObserver(
+      (observed) => {
+        if (observed.some((e) => e.isIntersecting)) {
+          setVisible(true)
+          observer.disconnect()
+        }
+      },
+      { rootMargin: "400px" }
+    )
+    observer.observe(holder)
+    return () => observer.disconnect()
+  }, [visible, direct])
+
+  useEffect(() => {
+    if (direct) {
+      setSrc(url)
+      setFailed(false)
+      return
+    }
+    if (!visible) return
     let cancelled = false
-    const controller = new AbortController()
-    let objectUrl: string | null = null
     setSrc(null)
     setFailed(false)
-    fetchStateless({
-      method: "GET",
-      url,
-      redirect: "manual",
-      // CapacitorHttp 的二进制响应类型是 arraybuffer，原生桥接返回 base64
-      // 字符串，再由 cookie.ts 的 arrayBuffer() 统一解码。
-      responseType: "arraybuffer",
-      signal: controller.signal,
+    const entry = acquireSkbirdImage(url)
+    entry.promise.then((objectUrl) => {
+      if (cancelled) return
+      if (objectUrl) setSrc(objectUrl)
+      else setFailed(true)
     })
-      .then(async (res) => {
-        if (res.status !== 200) throw new Error(`HTTP ${res.status}`)
-        const type = headerSingle(res.headers, "content-type") ?? "image/jpeg"
-        const blob = new Blob([await res.arrayBuffer()], { type })
-        if (cancelled) return
-        objectUrl = URL.createObjectURL(blob)
-        setSrc(objectUrl)
-      })
-      .catch(() => {
-        if (!cancelled) setFailed(true)
-      })
     return () => {
       cancelled = true
-      controller.abort()
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
+      releaseSkbirdImage(entry)
     }
-  }, [url, direct])
+  }, [url, direct, visible])
 
   if (!direct) {
     if (failed) return null
-    if (!src) return <Skeleton className={className} />
+    if (!src) {
+      if (!visible) {
+        // 尺寸占位由 className 决定，避免未加载图片参与原生桥请求
+        return (
+          <div
+            ref={placeholderRef}
+            className={cn(className, "overflow-hidden")}
+            aria-hidden="true"
+          >
+            <Skeleton className="h-full w-full" />
+          </div>
+        )
+      }
+      return <Skeleton className={className} />
+    }
   }
   const showSrc = direct ? url : src!
 
@@ -482,6 +513,7 @@ export function SkbirdImage({
         src={showSrc}
         alt={alt}
         draggable={false}
+        loading={eager ? "eager" : "lazy"}
         className={`${className ?? ""} ${zoomable ? "cursor-zoom-in" : ""}`}
         onClick={zoomable ? () => setZoomed(true) : undefined}
       />

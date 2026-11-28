@@ -154,8 +154,54 @@
 
 @custom-media --mobile (max-width: 767px);
 
-/* Harmony renders the page beneath transparent system bars. Existing header/nav
-   safe-area padding keeps controls clear while their glass covers the full screen. */
+:root {
+  --mobile-bottom-nav-bottom-space: calc(
+    0.625rem + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))
+  );
+  --mobile-bottom-nav-height: calc(4rem + var(--mobile-bottom-nav-bottom-space));
+}
+
+.mobile-bottom-nav-glass {
+  --nav-glass-tint: 50%;
+  --nav-glass-edge: rgb(0 0 0 / 14%);
+  --nav-glass-highlight: rgb(255 255 255 / 95%);
+  --nav-glass-reflection: rgb(255 255 255 / 55%);
+  --nav-glass-shadow: rgb(0 0 0 / 18%);
+  background-color: var(--card);
+  border-color: var(--nav-glass-edge);
+  box-shadow:
+    inset 0 1px 0 var(--nav-glass-highlight),
+    inset 0 -1px 0 var(--nav-glass-reflection),
+    inset 0 -5px 8px -6px var(--nav-glass-shadow),
+    0 3px 8px -4px var(--nav-glass-shadow),
+    0 8px 24px -8px var(--nav-glass-shadow);
+}
+
+.dark .mobile-bottom-nav-glass {
+  --nav-glass-tint: 60%;
+  --nav-glass-edge: rgb(255 255 255 / 20%);
+  --nav-glass-highlight: rgb(255 255 255 / 38%);
+  --nav-glass-reflection: rgb(255 255 255 / 18%);
+  --nav-glass-shadow: rgb(0 0 0 / 55%);
+}
+
+@supports (color: color-mix(in srgb, white, transparent)) and
+  ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .mobile-bottom-nav-glass {
+    background:
+      radial-gradient(ellipse 64% 16px at 25% 0%, var(--nav-glass-reflection), transparent 85%),
+      linear-gradient(
+        to bottom,
+        color-mix(in srgb, var(--card) calc(var(--nav-glass-tint) + 14%), transparent),
+        color-mix(in srgb, var(--card) var(--nav-glass-tint), transparent)
+      );
+    -webkit-backdrop-filter: blur(16px) saturate(145%);
+    backdrop-filter: blur(16px) saturate(145%);
+  }
+}
+
+/* Harmony renders the page beneath transparent system bars. Safe-area padding
+   keeps the header and navigation controls clear of these bars. */
 html[data-harmony-edge-to-edge] .native-safe-horizontal {
   padding-left: var(--safe-area-inset-left, 0px);
   padding-right: var(--safe-area-inset-right, 0px);
@@ -171,6 +217,60 @@ html[data-harmony-edge-to-edge] .native-safe-screen {
   padding-right: calc(1.5rem + var(--safe-area-inset-right, 0px));
   padding-bottom: calc(1.5rem + var(--safe-area-inset-bottom, 0px));
   padding-left: calc(1.5rem + var(--safe-area-inset-left, 0px));
+}
+
+/* Progressive fog under the mobile top bar: scrolling content blurs toward the
+   screen edge and fades back below. Masks size blur visibility against the
+   full fog height, with a short fade below the bar. */
+.mobile-top-fog {
+  position: absolute;
+  inset: 0 0 -0.5rem;
+  pointer-events: none;
+}
+
+.mobile-top-fog::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to bottom, var(--background) 18%, transparent 100%);
+  opacity: 0.9;
+}
+
+.mobile-top-fog__blur {
+  display: none;
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)))
+  and ((mask-image: linear-gradient(#000, transparent))
+    or (-webkit-mask-image: linear-gradient(#000, transparent))) {
+  .mobile-top-fog::after {
+    opacity: 0.55;
+  }
+
+  .mobile-top-fog__blur {
+    display: block;
+    position: absolute;
+    inset: 0;
+    -webkit-backdrop-filter: blur(var(--fog-radius));
+    backdrop-filter: blur(var(--fog-radius));
+    -webkit-mask-image: var(--fog-mask);
+    mask-image: var(--fog-mask);
+  }
+
+  .mobile-top-fog__blur--weak {
+    --fog-radius: 3px;
+    --fog-mask: linear-gradient(to bottom, #000 72%, transparent 100%);
+  }
+
+  .mobile-top-fog__blur--medium {
+    --fog-radius: 8px;
+    --fog-mask: linear-gradient(to bottom, #000 34%, transparent 78%);
+  }
+
+  .mobile-top-fog__blur--strong {
+    --fog-radius: 16px;
+    --fog-mask: linear-gradient(to bottom, #000 16%, transparent 54%);
+  }
 }
 
 @media (--mobile) {

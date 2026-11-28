@@ -165,11 +165,16 @@ async function ensureAuthorized(): Promise<void> {
       resp = await fetchWithJar(ldxtJar, {
         method: "POST",
         url,
+        // IIS requires a Content-Length even when the login confirmation has no form fields.
+        body: "",
         redirect: "follow",
         timeoutMs,
       })
     } catch (e) {
       throw new LdxtProtocolError(`request failed for ${url}: ${(e as Error).message}`)
+    }
+    if (resp.status >= 400) {
+      throw new LdxtProtocolError(`HTTP ${resp.status} from ${url}`)
     }
     let result: Record<string, unknown>
     try {

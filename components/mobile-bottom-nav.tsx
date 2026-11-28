@@ -6,7 +6,6 @@ import { usePathname } from "next/navigation"
 import { Calendar, GraduationCap, LayoutDashboard, User } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { useTranslation } from "@/lib/i18n/use-translation"
-import { useSettingsStore } from "@/lib/stores/settings"
 import { useProviderCapabilities } from "@/providers/use-provider"
 import { hasCapability } from "@/providers/capabilities"
 import type { AcademicCapabilities } from "@/providers/types"
@@ -15,21 +14,22 @@ export function MobileBottomNav() {
   const rawPathname = usePathname()
   const pathname = rawPathname.replace(/\/$/, "")
   const { t } = useTranslation()
-  const hasBackground = useSettingsStore((s) => !!s.backgroundImage)
-  const navRef = useRef<HTMLElement>(null)
+  const dockRef = useRef<HTMLDivElement>(null)
 
   useLayoutEffect(() => {
-    const nav = navRef.current
-    if (!nav) return
+    const dock = dockRef.current
+    if (!dock) return
     const root = document.documentElement
-    // Share the actual border-box height, including labels and the native safe area.
+    // Include the gap and safe area below the pill in the layout clearance.
     const updateHeight = () => {
-      const height = nav.getBoundingClientRect().height
-      if (height > 0) root.style.setProperty("--mobile-bottom-nav-height", `${height}px`)
+      root.style.setProperty(
+        "--mobile-bottom-nav-height",
+        `${dock.getBoundingClientRect().height}px`
+      )
     }
     updateHeight()
     const observer = new ResizeObserver(updateHeight)
-    observer.observe(nav, { box: "border-box" })
+    observer.observe(dock, { box: "border-box" })
     return () => {
       observer.disconnect()
       root.style.removeProperty("--mobile-bottom-nav-height")
@@ -59,38 +59,37 @@ export function MobileBottomNav() {
   )
 
   return (
-    <nav
-      ref={navRef}
-      className={cn(
-        "native-safe-horizontal fixed inset-x-0 bottom-0 z-40 grid border-t border-border pb-[var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px))] backdrop-blur md:hidden",
-        hasBackground
-          ? "bg-background/60 supports-[backdrop-filter]:bg-background/40"
-          : "bg-background/95 supports-[backdrop-filter]:bg-background/80"
-      )}
-      style={{ gridTemplateColumns: `repeat(${tabs.length}, minmax(0, 1fr))` }}
-      aria-label="Primary"
+    <div
+      ref={dockRef}
+      className="pointer-events-none fixed inset-x-0 bottom-0 z-40 pr-[calc(1rem+var(--safe-area-inset-right,env(safe-area-inset-right,0px)))] pb-[var(--mobile-bottom-nav-bottom-space)] pl-[calc(1rem+var(--safe-area-inset-left,env(safe-area-inset-left,0px)))] md:hidden"
     >
-      {tabs.map((tab) => {
-        const isActive =
-          tab.href === "/dashboard"
-            ? pathname === "/dashboard"
-            : pathname === tab.href || pathname.startsWith(`${tab.href}/`)
-        const Icon = tab.icon
-        return (
-          <Link
-            key={tab.href}
-            href={tab.href}
-            className={cn(
-              "flex flex-col items-center justify-center gap-0.5 py-2 text-[10px] font-medium transition-colors",
-              isActive ? "text-primary" : "text-muted-foreground"
-            )}
-            aria-current={isActive ? "page" : undefined}
-          >
-            <Icon className="size-5" />
-            <span>{tab.label}</span>
-          </Link>
-        )
-      })}
-    </nav>
+      <nav
+        className="mobile-bottom-nav-glass pointer-events-auto grid min-h-16 rounded-full border px-3"
+        style={{ gridTemplateColumns: `repeat(${tabs.length}, minmax(0, 1fr))` }}
+        aria-label="Primary"
+      >
+        {tabs.map((tab) => {
+          const isActive =
+            tab.href === "/dashboard"
+              ? pathname === "/dashboard"
+              : pathname === tab.href || pathname.startsWith(`${tab.href}/`)
+          const Icon = tab.icon
+          return (
+            <Link
+              key={tab.href}
+              href={tab.href}
+              className={cn(
+                "flex flex-col items-center justify-center gap-1 rounded-full px-1 py-2 text-center text-xs leading-4 text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset",
+                isActive ? "font-semibold" : "font-medium"
+              )}
+              aria-current={isActive ? "page" : undefined}
+            >
+              <Icon className="size-[22px] shrink-0" strokeWidth={isActive ? 2.5 : 2} />
+              <span>{tab.label}</span>
+            </Link>
+          )
+        })}
+      </nav>
+    </div>
   )
 }

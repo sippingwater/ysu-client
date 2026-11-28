@@ -92,6 +92,24 @@ export default function SkbirdPage() {
   const scrollRef = useRef({ scrollY: 0, mainScrollTop: 0 })
   const feedStateRef = useRef<SkbirdFeedSnapshot | null>(null)
   const persistRef = useRef<() => void>(() => {})
+  const persistTimerRef = useRef<number | undefined>(undefined)
+
+  /** 合并连续的状态变化，把快照写入推迟到交互间隙；导航/卸载时立即提交。 */
+  const schedulePersist = useCallback(() => {
+    if (persistTimerRef.current !== undefined) return
+    persistTimerRef.current = window.setTimeout(() => {
+      persistTimerRef.current = undefined
+      persistRef.current()
+    }, 400)
+  }, [])
+
+  const flushPersist = useCallback(() => {
+    if (persistTimerRef.current !== undefined) {
+      window.clearTimeout(persistTimerRef.current)
+      persistTimerRef.current = undefined
+    }
+    persistRef.current()
+  }, [])
 
   useEffect(() => {
     feedStateRef.current = {
@@ -127,27 +145,28 @@ export default function SkbirdPage() {
       scrollY: window.scrollY,
       mainScrollTop: document.querySelector("main")?.scrollTop ?? 0,
     }
-    persistRef.current()
-  }, [])
+    flushPersist()
+  }, [flushPersist])
 
   // 离开列表页前记录滚动位置；桌面端滚动容器是 main，移动端通常是 window。
   useEffect(() => {
+    // 复用已捕获的容器引用：滚动处理只更新位置，不再逐事件查询 DOM。
+    const main = document.querySelector("main")
     const updateScroll = () => {
       scrollRef.current = {
         scrollY: window.scrollY,
-        mainScrollTop: document.querySelector("main")?.scrollTop ?? 0,
+        mainScrollTop: main?.scrollTop ?? 0,
       }
     }
     window.addEventListener("scroll", updateScroll, { passive: true })
-    const main = document.querySelector("main")
     main?.addEventListener("scroll", updateScroll, { passive: true })
     return () => {
       if (!navigationScrollCapturedRef.current) updateScroll()
-      persistRef.current()
+      flushPersist()
       window.removeEventListener("scroll", updateScroll)
       main?.removeEventListener("scroll", updateScroll)
     }
-  }, [])
+  }, [flushPersist])
 
   // 列表页被详情页卸载后，从 sessionStorage 恢复筛选、已加载帖子和分页游标。
   useEffect(() => {
@@ -184,8 +203,20 @@ export default function SkbirdPage() {
     ) {
       return
     }
-    persistRef.current()
-  }, [hasHydrated, token, tab, wd, submittedWd, cateId, range, searchOpen, threads, hasMore])
+    schedulePersist()
+  }, [
+    hasHydrated,
+    token,
+    tab,
+    wd,
+    submittedWd,
+    cateId,
+    range,
+    searchOpen,
+    threads,
+    hasMore,
+    schedulePersist,
+  ])
 
   useEffect(() => {
     if (
@@ -204,7 +235,7 @@ export default function SkbirdPage() {
       window.scrollTo({ top: position.scrollY, behavior: "auto" })
       document.querySelector("main")?.scrollTo({ top: position.mainScrollTop, behavior: "auto" })
       scrollRestoreAppliedRef.current = true
-      persistRef.current()
+      flushPersist()
     }
     let timeout: number | undefined
     const frame = requestAnimationFrame(() => {
@@ -215,7 +246,7 @@ export default function SkbirdPage() {
       cancelAnimationFrame(frame)
       if (timeout !== undefined) window.clearTimeout(timeout)
     }
-  }, [hasHydrated, token, feedStateReady, threads.length])
+  }, [hasHydrated, token, feedStateReady, threads.length, flushPersist])
 
   // 移动端搜索展开时自动聚焦
   useEffect(() => {

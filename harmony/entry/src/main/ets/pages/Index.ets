@@ -4,11 +4,32 @@ import { window } from '@kit.ArkUI';
 import { applyWindowTheme, readWindowSafeArea, WindowSafeArea } from '../WindowAppearance';
 import { NativeBridge, LOCAL_ORIGIN } from '../bridge/NativeBridge';
 import { localResourcePath } from '../security/ResourcePolicy';
+import { ClassReminderBridge } from '../reminders/ClassReminders';
+import { ScheduleWidgetBridge } from '../widgets/ScheduleWidget';
+import { EXAM_CARD_ROUTE } from '../widgets/ExamWidgetData';
+import { SCHEDULE_CARD_ROUTE, WIDGET_DESTINATION_KEY } from '../widgets/ScheduleWidgetData';
+
+function widgetUrl(destination: string): string | undefined {
+  if (destination === EXAM_CARD_ROUTE) return `${LOCAL_ORIGIN}/dashboard/exams/`;
+  if (destination === SCHEDULE_CARD_ROUTE) return `${LOCAL_ORIGIN}/dashboard/schedule/`;
+  return undefined;
+}
+
+// In-memory memo of bundled resources. The rawfile snapshot only changes with an
+// app update, so entries are session-scoped and never stale across versions; each
+// route navigation re-requests its RSC payload and repeated sync rawfile reads are
+// a visible cost on page switches.
+const resourceBytes = new Map<string, ArrayBuffer>();
+let resourceBytesTotal = 0;
+const RESOURCE_CACHE_LIMIT = 32 * 1024 * 1024;
 
 @Entry
 @Component
 struct Index {
   @State private webBackground: ResourceColor = $r('app.color.start_window_background');
+  @StorageLink(WIDGET_DESTINATION_KEY) @Watch('openWidgetPage') private widgetDestination: string = '';
+  private webReady: boolean = false;
+  private initialUrl: string = `${LOCAL_ORIGIN}/`;
   private controller: webview.WebviewController = new webview.WebviewController();
   private bridge: NativeBridge = new NativeBridge(this.controller);
   private themeQueue: Promise<void> = Promise.resolve();
@@ -20,9 +41,11 @@ struct Index {
 
   aboutToAppear(): void {
     this.appearing = true;
+    this.initialUrl = widgetUrl(this.widgetDestination) ?? this.initialUrl;
+    this.widgetDestination = '';
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.bridge.initialize(context.resourceManager, (dark: boolean) => this.setTheme(dark),
-      () => this.getSafeArea());
+      () => this.getSafeArea(), new ClassReminderBridge(context), new ScheduleWidgetBridge(context.abilityInfo.bundleName));
     window.getLastWindow(context).then((mainWindow: window.Window) => {
       if (!this.appearing) return;
       this.mainWindow = mainWindow;
@@ -34,8 +57,22 @@ struct Index {
 
   aboutToDisappear(): void {
     this.appearing = false;
+    this.webReady = false;
     this.mainWindow?.off('avoidAreaChange', this.onAvoidAreaChange);
     this.mainWindow = undefined;
+  }
+
+  private openWidgetPage(): void {
+    const destination = this.widgetDestination;
+    const url = widgetUrl(destination);
+    if (!url || !this.webReady) return;
+    this.widgetDestination = '';
+    try {
+      if (this.controller.getUrl() !== url) this.controller.loadUrl(url);
+    } catch {
+      this.webReady = false;
+      this.widgetDestination = destination;
+    }
   }
 
   private async getSafeArea(): Promise<WindowSafeArea> {
@@ -67,6 +104,23 @@ struct Index {
     return true;
   }
 
+  private readResourceBytes(context: common.UIAbilityContext, path: string): ArrayBuffer {
+    const cached = resourceBytes.get(path);
+    if (cached !== undefined) return cached;
+    const content = context.resourceManager.getRawFileContentSync(path);
+    // ArkWeb takes an ArrayBuffer containing exactly this rawfile view.
+    const bytes = new ArrayBuffer(content.byteLength);
+    new Uint8Array(bytes).set(content);
+    resourceBytes.set(path, bytes);
+    resourceBytesTotal += bytes.byteLength;
+    if (resourceBytesTotal > RESOURCE_CACHE_LIMIT) {
+      // Session-scoped memo overflow: drop everything rather than tracking LRU.
+      resourceBytes.clear();
+      resourceBytesTotal = 0;
+    }
+    return bytes;
+  }
+
   private resource(input: string): WebResourceResponse {
     const response = new WebResourceResponse();
     response.setResponseHeader([{ headerKey: 'Cache-Control', headerValue: 'no-store' }]);
@@ -74,7 +128,7 @@ struct Index {
     try {
       const path = localResourcePath(input, LOCAL_ORIGIN);
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const bytes = context.resourceManager.getRawFileContentSync(path);
+      const bytes = this.readResourceBytes(context, path);
       let mime = 'application/octet-stream';
       if (path.endsWith('.html')) mime = 'text/html';
       else if (path.endsWith('.js')) mime = 'text/javascript';
@@ -86,7 +140,7 @@ struct Index {
       else if (path.endsWith('.woff2')) mime = 'font/woff2';
       else if (path.endsWith('.ico')) mime = 'image/x-icon';
       response.setResponseMimeType(mime);
-      response.setResponseData(bytes.buffer);
+      response.setResponseData(bytes);
       response.setResponseCode(200);
       response.setReasonMessage('OK');
     } catch {
@@ -107,7 +161,7 @@ struct Index {
         .backgroundColor(this.webBackground)
         .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT])
         .hitTestBehavior(HitTestMode.None)
-      Web({ src: `${LOCAL_ORIGIN}/`, controller: this.controller })
+      Web({ src: this.initialUrl, controller: this.controller })
         .javaScriptAccess(true)
         .domStorageAccess(true)
         .darkMode(WebDarkMode.Auto)
@@ -122,7 +176,11 @@ struct Index {
         .onLoadIntercept((event) => !event?.data.getRequestUrl().startsWith(`${LOCAL_ORIGIN}/`))
         .onInterceptRequest((event) => this.resource(event?.request.getRequestUrl() ?? ''))
         .onConsole(() => true)
-        .onPageEnd(() => this.notifySafeAreaChange())
+        .onPageEnd(() => {
+          this.webReady = true;
+          this.openWidgetPage();
+          this.notifySafeAreaChange();
+        })
         .width('100%')
         .height('100%')
         .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT])

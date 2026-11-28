@@ -125,12 +125,56 @@ export function ScheduleMobile({
   const prevWeekRef = useRef(selectedWeek)
   const lastDragEndRef = useRef(0)
   const settleTimerRef = useRef<number | undefined>(undefined)
+  /** 手势位移的待写入帧：touchmove 只记录最新偏移，每帧最多写一次轨道样式。 */
+  const trackFrameRef = useRef<number | undefined>(undefined)
+  const pendingOffsetRef = useRef<number | null>(null)
+  const willChangeTimerRef = useRef<number | undefined>(undefined)
+  /** 按钮/输入触发的外部 ±1 滑动动画帧（双 rAF 分帧提交）。 */
+  const slideFramesRef = useRef<number[]>([])
 
   // selectedWeek 为 0 表示周次尚未解析（等待当前周数据），先按第 1 周渲染
   const safeWeek = selectedWeek >= 1 ? selectedWeek : 1
   const panelWeeks = useMemo(() => [safeWeek - 1, safeWeek, safeWeek + 1], [safeWeek])
 
-  useEffect(() => () => window.clearTimeout(settleTimerRef.current), [])
+  useEffect(
+    () => () => {
+      window.clearTimeout(settleTimerRef.current)
+      window.clearTimeout(willChangeTimerRef.current)
+      if (trackFrameRef.current !== undefined) window.cancelAnimationFrame(trackFrameRef.current)
+      for (const f of slideFramesRef.current) window.cancelAnimationFrame(f)
+    },
+    []
+  )
+
+  /** 合成层提示按需启停：拖拽与收尾动画期间提升轨道，结束后撤销。 */
+  const armTrackPromotion = useCallback(() => {
+    window.clearTimeout(willChangeTimerRef.current)
+    const track = trackRef.current
+    if (track) track.style.willChange = "transform"
+  }, [])
+
+  const disarmTrackPromotion = useCallback((delay: number) => {
+    window.clearTimeout(willChangeTimerRef.current)
+    willChangeTimerRef.current = window.setTimeout(() => {
+      willChangeTimerRef.current = undefined
+      const track = trackRef.current
+      if (track) track.style.willChange = ""
+    }, delay)
+  }, [])
+
+  const applyPendingOffset = useCallback(() => {
+    trackFrameRef.current = undefined
+    const offset = pendingOffsetRef.current
+    pendingOffsetRef.current = null
+    if (offset === null || !gestureRef.current?.dragging) return
+    const track = trackRef.current
+    if (track) track.style.transform = `translateX(calc(-100% + ${offset}px))`
+  }, [])
+
+  const cancelSlideFrames = useCallback(() => {
+    for (const f of slideFramesRef.current) window.cancelAnimationFrame(f)
+    slideFramesRef.current = []
+  }, [])
 
   // 周次变化后在绘制前归位 track：手势提交静默归位，外部 ±1 衔接滑动动画
   useLayoutEffect(() => {
@@ -150,21 +194,36 @@ export function ScheduleMobile({
     if (expected !== null || prev < 1 || selectedWeek < 1 || Math.abs(dir) !== 1) {
       // 手势翻页提交（track 已停在目标面板，归位无视觉变化）、初始解析（0 → N）、
       // 跨周跳转（周数输入）：均不做位移动画
+      cancelSlideFrames()
       recenter()
       return
     }
-    // 页头按钮等外部 ±1：旧周此时位于 (1-dir) 号面板，从那里滑入中间
+    // 页头按钮等外部 ±1：旧周此时位于 (1-dir) 号面板，从那里滑入中间。
+    // 分帧提交动画起点与终点，替代同步 reflow（offsetWidth）。
+    cancelSlideFrames()
     track.style.transition = "none"
     track.style.transform = `translateX(${(dir - 1) * 100}%)`
-    void track.offsetWidth // 强制 reflow，让无过渡的瞬移先生效
-    track.style.transition = `transform ${SETTLE_DURATION_MS}ms ${SETTLE_EASING}`
-    track.style.transform = "translateX(-100%)"
-  }, [selectedWeek])
+    armTrackPromotion()
+    let inner = 0
+    const outer = window.requestAnimationFrame(() => {
+      inner = window.requestAnimationFrame(() => {
+        slideFramesRef.current = []
+        const current = trackRef.current
+        if (!current) return
+        current.style.transition = `transform ${SETTLE_DURATION_MS}ms ${SETTLE_EASING}`
+        current.style.transform = "translateX(-100%)"
+        disarmTrackPromotion(SETTLE_DURATION_MS + 120)
+      })
+      slideFramesRef.current = [inner]
+    })
+    slideFramesRef.current = [outer]
+  }, [selectedWeek, armTrackPromotion, disarmTrackPromotion, cancelSlideFrames])
 
   const finishSettle = useCallback(() => {
     if (!animatingRef.current) return
     animatingRef.current = false
     window.clearTimeout(settleTimerRef.current)
+    disarmTrackPromotion(120)
     const target = pendingTargetRef.current
     pendingTargetRef.current = 0
     if (target === 1 && onNextWeek) {
@@ -187,7 +246,7 @@ export function ScheduleMobile({
         }
       }, 100)
     }
-  }, [onNextWeek, onPrevWeek, safeWeek])
+  }, [onNextWeek, onPrevWeek, safeWeek, disarmTrackPromotion])
 
   const startSettle = useCallback(
     (target: -1 | 0 | 1) => {
@@ -198,12 +257,13 @@ export function ScheduleMobile({
         finishSettle()
         return
       }
+      armTrackPromotion()
       track.style.transition = `transform ${SETTLE_DURATION_MS}ms ${SETTLE_EASING}`
       track.style.transform = `translateX(${(-1 - target) * 100}%)`
       // transitionend 的兜底（动画被打断/不可见时不触发）
       settleTimerRef.current = window.setTimeout(finishSettle, SETTLE_DURATION_MS + 80)
     },
-    [finishSettle]
+    [finishSettle, armTrackPromotion]
   )
 
   function handleTouchStart(e: React.TouchEvent) {
@@ -221,8 +281,7 @@ export function ScheduleMobile({
       return
     }
     const g = gestureRef.current
-    const track = trackRef.current
-    if (!g || !track) return
+    if (!g) return
     const t = e.touches[0]
     if (!t) return
     const dx = t.clientX - g.x
@@ -235,12 +294,19 @@ export function ScheduleMobile({
         return
       }
       g.dragging = true
-      track.style.transition = "none"
+      const track = trackRef.current
+      if (track) {
+        track.style.transition = "none"
+        armTrackPromotion()
+      }
     }
-    // 第 1 周继续右滑：阻尼拖拽，松手回弹
+    // 手势只记录最新位移，同一帧最多写一次轨道 transform
     const offset = safeWeek <= 1 && dx > 0 ? dx * 0.35 : dx
     g.dx = offset
-    track.style.transform = `translateX(calc(-100% + ${offset}px))`
+    pendingOffsetRef.current = offset
+    if (trackFrameRef.current === undefined) {
+      trackFrameRef.current = window.requestAnimationFrame(applyPendingOffset)
+    }
   }
 
   function handleTouchEnd() {
@@ -250,7 +316,15 @@ export function ScheduleMobile({
     }
     const g = gestureRef.current
     gestureRef.current = null
+    // 丢弃未执行的帧，松手前同步写入最终位移，保证收尾动画从当前位置起过渡
+    if (trackFrameRef.current !== undefined) {
+      window.cancelAnimationFrame(trackFrameRef.current)
+      trackFrameRef.current = undefined
+    }
+    pendingOffsetRef.current = null
     if (!g || !g.dragging) return
+    const track = trackRef.current
+    if (track) track.style.transform = `translateX(calc(-100% + ${g.dx}px))`
     lastDragEndRef.current = Date.now()
     const width = viewportRef.current?.clientWidth ?? 0
     const dt = Math.max(Date.now() - g.time, 1)
@@ -309,6 +383,11 @@ export function ScheduleMobile({
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
         onTouchCancel={() => {
+          if (trackFrameRef.current !== undefined) {
+            window.cancelAnimationFrame(trackFrameRef.current)
+            trackFrameRef.current = undefined
+          }
+          pendingOffsetRef.current = null
           gestureRef.current = null
           startSettle(0)
         }}
@@ -316,35 +395,36 @@ export function ScheduleMobile({
       >
         <div
           ref={trackRef}
-          className={cn(
-            "flex flex-1 will-change-transform",
-            editor.editing || fullscreen ? "min-h-min" : "min-h-0"
-          )}
+          className={cn("flex flex-1", editor.editing || fullscreen ? "min-h-min" : "min-h-0")}
           style={{ transform: "translateX(-100%)" }}
           onTransitionEnd={(e) => {
             if (e.target === trackRef.current) finishSettle()
           }}
         >
-          {panelWeeks.map((week) => (
-            <div key={week} className="flex w-full shrink-0 flex-col">
-              <WeekGrid
-                week={week}
-                courses={courses}
-                exams={exams}
-                periods={periods}
-                currentWeekday={currentWeekday}
-                currentWeek={currentWeek}
-                weekAnchor={weekAnchor}
-                termStartDate={termStartDate}
-                nowMinutes={nowMinutes}
-                compact={compact}
-                colorMap={colorMap}
-                onCoursePress={handleCoursePress}
-                onOverlapPress={handleOverlapPress}
-                onExamPress={handleExamPress}
-              />
-            </div>
-          ))}
+          {panelWeeks.map((week) => {
+            // 分钟更新只作用于当前周面板；相邻周面板保持稳定 props 以跳过重渲染。
+            const live = !!currentWeek && currentWeek.week === week
+            return (
+              <div key={week} className="flex w-full shrink-0 flex-col">
+                <WeekGrid
+                  week={week}
+                  courses={courses}
+                  exams={exams}
+                  periods={periods}
+                  currentWeekday={live ? currentWeekday : -1}
+                  currentWeek={live ? currentWeek : null}
+                  weekAnchor={weekAnchor}
+                  termStartDate={termStartDate}
+                  nowMinutes={live ? nowMinutes : -1}
+                  compact={compact}
+                  colorMap={colorMap}
+                  onCoursePress={handleCoursePress}
+                  onOverlapPress={handleOverlapPress}
+                  onExamPress={handleExamPress}
+                />
+              </div>
+            )
+          })}
         </div>
       </div>
 
@@ -591,13 +671,11 @@ const WeekGrid = memo(function WeekGrid({
       className="grid w-full flex-1"
       data-schedule-grid={week}
       style={{
-        gridTemplateColumns: compact
-          ? "minmax(28px, 0.4fr) repeat(7, minmax(0, 1fr))"
-          : "minmax(36px, 0.6fr) repeat(7, minmax(0, 1fr))",
+        gridTemplateColumns: `minmax(min-content, ${compact ? "0.4fr" : "0.6fr"}) repeat(7, minmax(0, 1fr))`,
         gridTemplateRows,
       }}
     >
-      <div className="border-r border-b border-border" />
+      <div className={cn("border-r border-b border-border", compact ? "min-w-7" : "min-w-9")} />
 
       {DAYS.map((d, idx) => (
         <div
@@ -612,7 +690,11 @@ const WeekGrid = memo(function WeekGrid({
           )}
         >
           <ScheduleDayLabel week={week} day={d} />
-          {weekDates[d - 1] && <span className="text-[9px] opacity-70">{weekDates[d - 1]}</span>}
+          {weekDates[d - 1] && (
+            <span className="text-[11px] text-foreground dark:text-[9px] dark:text-inherit dark:opacity-70">
+              {weekDates[d - 1]}
+            </span>
+          )}
           <ScheduleDayHandle week={week} day={d} />
         </div>
       ))}
@@ -623,7 +705,7 @@ const WeekGrid = memo(function WeekGrid({
         return (
           <div
             key={p.section}
-            className="flex flex-col items-center justify-center gap-0.5 border-r border-b border-border py-1 text-[9px] leading-tight text-muted-foreground"
+            className="flex flex-col items-center justify-center gap-0.5 border-r border-b border-border px-0.5 py-1 text-[11px] leading-none font-medium whitespace-nowrap text-foreground dark:text-[9px] dark:leading-tight dark:font-normal dark:text-muted-foreground"
             style={{ gridRow: row, gridColumn: 1 }}
           >
             <span className="text-xs font-semibold text-foreground">{p.section}</span>

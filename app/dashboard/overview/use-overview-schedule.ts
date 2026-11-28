@@ -11,6 +11,7 @@ import {
 import { useSettingsStore } from "@/lib/stores/settings"
 import { syncScheduleToWidget, syncExamsToWidget } from "@/lib/native/widget-bridge"
 import { syncClassAlarmsToNative } from "@/lib/native/notify"
+import { isHarmony } from "@/lib/native/harmony"
 import { compareExamStartTime, isExamCompleted } from "@/lib/academic/exam-utils"
 import type { ClassPeriod, Course, CurrentWeek, Exam } from "@/providers/types"
 import type { ProviderQueryResult } from "@/providers/hooks"
@@ -95,9 +96,11 @@ export function useOverviewSchedule(): OverviewSchedule {
   const timeMap = useMemo(() => buildSectionTimeMap(periods), [periods])
 
   useEffect(() => {
-    if (!effective.ready && liveWeek) return
+    const harmony = isHarmony()
+    const widgetCourses = harmony ? courses : effective.courses
+    if (!widgetCourses || (!harmony && !effective.ready && liveWeek)) return
     void syncScheduleToWidget(
-      effective.courses,
+      widgetCourses,
       liveWeek,
       periods,
       reminderHours,
@@ -106,6 +109,7 @@ export function useOverviewSchedule(): OverviewSchedule {
     ).catch(() => {})
   }, [
     effective.ready,
+    courses,
     effective.courses,
     liveWeek,
     periods,
@@ -116,10 +120,11 @@ export function useOverviewSchedule(): OverviewSchedule {
 
   useEffect(() => {
     if (!effective.ready && liveWeek) return
+    if (isHarmony() && (!effective.ready || periodsRaw.data === undefined)) return
     void syncClassAlarmsToNative(effective.courses, liveWeek, periods, nativeCalendar).catch(
       () => {}
     )
-  }, [effective.ready, effective.courses, liveWeek, periods, nativeCalendar])
+  }, [effective.ready, effective.courses, liveWeek, periods, periodsRaw.data, nativeCalendar])
 
   useEffect(() => {
     // Empty results must also clear stale exams from the native widget.

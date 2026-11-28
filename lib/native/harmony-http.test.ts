@@ -137,9 +137,20 @@ describe("Harmony bridge transport", () => {
     expect(send).toHaveBeenCalledTimes(1)
   })
 
-  it("follows the labor platform home redirect without bypassing the native transport", async () => {
+  it.each([
+    {
+      source: "/System/Home/Index",
+      locations: ["https://ldxt.ysu.edu.cn", "/System/User/Login"],
+    },
+    {
+      source: "/About/UnifiedAuthenticationLogin?ticket=test-ticket",
+      locations: ["/index.html"],
+    },
+  ])("follows the labor redirect from $source through the native transport", async ({
+    source,
+    locations,
+  }) => {
     const origin = "https://ldxt.ysu.edu.cn"
-    const locations = [origin, `${origin}/System/User/Login`]
     const visited: string[] = []
     vi.stubGlobal("window", {
       YSUHarmony: {
@@ -154,7 +165,7 @@ describe("Harmony bridge transport", () => {
               data: {
                 status: location ? 302 : 200,
                 headers: location ? { location } : {},
-                bodyBase64: btoa(location ? "" : "login"),
+                bodyBase64: btoa(location ? "" : "landing"),
               },
             })
           )
@@ -163,15 +174,14 @@ describe("Harmony bridge transport", () => {
     })
     const response = await fetchWithJar(new SimpleCookieJar(), {
       method: "GET",
-      url: `${origin}/System/Home/Index`,
+      url: `${origin}${source}`,
       redirect: "follow",
     })
     expect(visited).toEqual([
-      `${origin}/System/Home/Index`,
-      `${origin}/`,
-      `${origin}/System/User/Login`,
+      `${origin}${source}`,
+      ...locations.map((location) => new URL(location, origin).href),
     ])
-    expect(await response.text()).toBe("login")
+    expect(await response.text()).toBe("landing")
   })
 
   it("allows the CAS secondary-authentication redirect with its reviewed service callback", async () => {

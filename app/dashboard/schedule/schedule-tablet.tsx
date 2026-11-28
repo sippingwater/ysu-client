@@ -189,11 +189,11 @@ export function ScheduleTablet({
           className="grid w-full"
           data-schedule-grid={selectedWeek}
           style={{
-            gridTemplateColumns: `minmax(48px, 0.4fr) repeat(7, minmax(0, 1fr))`,
+            gridTemplateColumns: "minmax(min-content, 0.4fr) repeat(7, minmax(0, 1fr))",
             gridTemplateRows,
           }}
         >
-          <div className="border-r border-b border-border" />
+          <div className="min-w-12 border-r border-b border-border" />
 
           {DAYS.map((d, idx) => (
             <div
@@ -208,7 +208,9 @@ export function ScheduleTablet({
             >
               <ScheduleDayLabel week={selectedWeek} day={d} />
               {weekDates[d - 1] && (
-                <span className="text-[9px] opacity-70">{weekDates[d - 1]}</span>
+                <span className="text-[11px] text-foreground dark:text-[9px] dark:text-inherit dark:opacity-70">
+                  {weekDates[d - 1]}
+                </span>
               )}
               <ScheduleDayHandle week={selectedWeek} day={d} />
             </div>
@@ -220,7 +222,7 @@ export function ScheduleTablet({
             return (
               <div
                 key={p.section}
-                className="flex flex-col items-center justify-center gap-0.5 border-r border-b border-border py-1 text-[9px] leading-tight text-muted-foreground"
+                className="flex flex-col items-center justify-center gap-0.5 border-r border-b border-border px-0.5 py-1 text-[11px] leading-none font-medium whitespace-nowrap text-foreground dark:text-[9px] dark:leading-tight dark:font-normal dark:text-muted-foreground"
                 style={{ gridRow: row, gridColumn: 1 }}
               >
                 <span className="text-xs font-semibold text-foreground">{p.section}</span>

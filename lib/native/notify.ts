@@ -9,7 +9,9 @@
 import { useSettingsStore } from "../stores/settings"
 import { useAuthStore } from "../stores/auth"
 import { isCapacitor } from "./platform"
+import { harmonyCall, isHarmony } from "./harmony"
 import { NotifyPlugin } from "./notify-plugin"
+import { create } from "zustand"
 import { isCourseActiveInWeek } from "@/app/dashboard/schedule/schedule-utils"
 import { getAcademicClock, resolveAcademicWeek } from "@/lib/academic/academic-time"
 import { scheduleDate } from "@/lib/academic/schedule-patches"
@@ -38,6 +40,17 @@ let lastCastgc = ""
 let pendingTokenRefresh = false
 let pendingCheck = false
 const permissionRevisions = { polling: 0, classes: 0 }
+
+interface HarmonyReminderStatus {
+  scheduled: number
+  total: number
+  errorCode: number
+  liveErrorCode: number
+}
+
+export const useHarmonyReminderStatus = create<{ status: HarmonyReminderStatus | null }>(() => ({
+  status: null,
+}))
 
 function enqueueNative(operation: () => Promise<void>): Promise<void> {
   const result = nativeQueue.then(operation)
@@ -108,7 +121,7 @@ export function observeNativeNotifications(
   nativeNotification: ProviderNativeNotification | undefined,
   providerId: string
 ): () => void {
-  if (!isCapacitor()) return () => {}
+  if (!isCapacitor() && !isHarmony()) return () => {}
   if (notificationProviderId && notificationProviderId !== providerId) stopNotify()
   notificationProvider = nativeNotification
   notificationProviderId = providerId
@@ -133,7 +146,9 @@ export function observeNativeNotifications(
       state.hasHydrated !== previous.hasHydrated ||
       state.classReminderEnabled !== previous.classReminderEnabled ||
       state.classReminderMinutes !== previous.classReminderMinutes ||
-      state.classReminderDays !== previous.classReminderDays
+      state.classReminderDays !== previous.classReminderDays ||
+      state.classLiveViewEnabled !== previous.classLiveViewEnabled ||
+      state.classVibrationEnabled !== previous.classVibrationEnabled
     ) {
       void refreshClassAlarms().catch(() => {})
     }
@@ -161,9 +176,14 @@ export function observeNativeNotifications(
       sync()
   })
   sync()
+  const refreshOnForeground = () => {
+    if (document.visibilityState === "visible") void refreshClassAlarms().catch(() => {})
+  }
+  if (isHarmony()) document.addEventListener("visibilitychange", refreshOnForeground)
   return () => {
     unsubscribeSettings()
     unsubscribeAuth()
+    if (isHarmony()) document.removeEventListener("visibilitychange", refreshOnForeground)
   }
 }
 
@@ -263,9 +283,13 @@ export async function setNotificationEnabled(
     await (kind === "polling" ? pollingSync : alarmSync)
     return true
   }
-  if (!isCapacitor() || stopped || !auth.isAuthenticated) return false
-  let permission = await NotifyPlugin.checkPermissions()
-  if (!permission.granted) permission = await NotifyPlugin.requestPermissions()
+  const harmonyClasses = kind === "classes" && isHarmony()
+  if ((!harmonyClasses && !isCapacitor()) || stopped || !auth.isAuthenticated) return false
+  const permission = harmonyClasses
+    ? { granted: await harmonyCall<boolean>("classReminders.requestPermission") }
+    : await NotifyPlugin.checkPermissions().then((result) =>
+        result.granted ? result : NotifyPlugin.requestPermissions()
+      )
   if (
     !permission.granted ||
     revision !== permissionRevisions[kind] ||
@@ -295,7 +319,7 @@ export async function stopNativePolling(): Promise<void> {
 }
 
 /** Invalidate synchronously, then clear native state behind any in-flight call. */
-export function stopNotify(): void {
+export function stopNotify(): Promise<void> {
   stopped = true
   lifecycleRevision++
   pollingRevision++
@@ -305,8 +329,14 @@ export function stopNotify(): void {
   pendingTokenRefresh = false
   pendingCheck = false
   lastAlarmHash = ""
+  lastHarmonyAlarmPayload = ""
   latestAlarmSchedule = null
-  void enqueueNative(async () => {
+  return enqueueNative(async () => {
+    if (isHarmony()) {
+      useHarmonyReminderStatus.setState({ status: null })
+      await harmonyCall("classReminders.cancel")
+      return
+    }
     if (!isCapacitor()) return
     const results = await Promise.allSettled([
       NotifyPlugin.stopPolling(),
@@ -329,6 +359,8 @@ export interface ClassAlarmConfig {
   classroom: string
   startTime: string
   remindMinutes: number
+  startsAt?: number
+  endsAt?: number
 }
 
 function parseTimeToMinutes(timeStr: string): number {
@@ -343,7 +375,8 @@ export function computeClassAlarms(
   periods: ClassPeriod[],
   remindMinutes: number = 15,
   days: number = 7,
-  calendar?: TermCalendar
+  calendar?: TermCalendar,
+  includeOngoing = false
 ): ClassAlarmConfig[] {
   const alarms: ClassAlarmConfig[] = []
   const now = new Date()
@@ -369,7 +402,12 @@ export function computeClassAlarms(
       const startMinutes = parseTimeToMinutes(startTime)
       // Subtract the reminder from school midnight, not device-local wall time.
       const alarmTime = dayStart + (startMinutes - remindMinutes) * 60_000
-      if (!Number.isFinite(alarmTime) || alarmTime <= now.getTime()) continue
+      if (!Number.isFinite(alarmTime)) continue
+      const startsAt = dayStart + startMinutes * 60_000
+      const endTime = includeOngoing ? periodMap.get(course.endSection)?.endTime : undefined
+      const endsAt = endTime ? dayStart + parseTimeToMinutes(endTime) * 60_000 : undefined
+      // Keep the previous class through the live-view handoff window.
+      if (alarmTime <= now.getTime() && !(endsAt && endsAt + 30 * 60_000 > now.getTime())) continue
 
       const alarmId = `${course.name}|${date}|${startSection}`
       alarms.push({
@@ -379,6 +417,7 @@ export function computeClassAlarms(
         classroom: course.classroom || "",
         startTime,
         remindMinutes,
+        ...(includeOngoing && { startsAt, endsAt }),
       })
     }
   }
@@ -387,6 +426,8 @@ export function computeClassAlarms(
 }
 
 let lastAlarmHash = ""
+/** Harmony 侧最近一次成功下发的提醒 payload（与 Android 的 lastAlarmHash 等价）。 */
+let lastHarmonyAlarmPayload = ""
 let latestAlarmSchedule: {
   courses: Course[]
   currentWeek: CurrentWeek | null
@@ -400,7 +441,7 @@ export function syncClassAlarmsToNative(
   periods: ClassPeriod[],
   calendar?: TermCalendar
 ): Promise<void> {
-  if (!isCapacitor() || stopped || !useAuthStore.getState().isAuthenticated)
+  if ((!isCapacitor() && !isHarmony()) || stopped || !useAuthStore.getState().isAuthenticated)
     return Promise.resolve()
   latestAlarmSchedule = { courses, currentWeek, periods, calendar }
   return refreshClassAlarms()
@@ -409,20 +450,27 @@ export function syncClassAlarmsToNative(
 function refreshClassAlarms(): Promise<void> {
   const revision = ++alarmRevision
   return (alarmSync = enqueueNative(async () => {
-    if (!isCapacitor() || revision !== alarmRevision) return
+    const harmony = isHarmony()
+    if ((!isCapacitor() && !harmony) || revision !== alarmRevision) return
     const auth = useAuthStore.getState()
     const settings = useSettingsStore.getState()
     if (!auth.hasHydrated || !settings.hasHydrated) return
     const valid = () =>
       revision === alarmRevision && !stopped && useAuthStore.getState().isAuthenticated
     if (!valid() || !settings.classReminderEnabled) {
-      await NotifyPlugin.cancelClassAlarms()
+      if (harmony) {
+        useHarmonyReminderStatus.setState({ status: null })
+        await harmonyCall("classReminders.cancel")
+      } else await NotifyPlugin.cancelClassAlarms()
       lastAlarmHash = ""
+      lastHarmonyAlarmPayload = ""
       return
     }
     const schedule = latestAlarmSchedule
     if (!schedule) return
-    const { granted } = await NotifyPlugin.checkPermissions()
+    const { granted } = harmony
+      ? { granted: await harmonyCall<boolean>("classReminders.checkPermission") }
+      : await NotifyPlugin.checkPermissions()
     if (!valid()) return
     if (!granted) {
       settings.setClassReminderEnabled(false)
@@ -434,8 +482,27 @@ function refreshClassAlarms(): Promise<void> {
       schedule.periods,
       settings.classReminderMinutes,
       settings.classReminderDays,
-      schedule.calendar
+      schedule.calendar,
+      harmony
     )
+    if (harmony) {
+      // 与 Android 路径一致：payload 未变化时跳过原生下发（总览页与课表页
+      // 会在相同数据上各触发一次同步）。
+      const payload = JSON.stringify({
+        alarms,
+        liveView: settings.classLiveViewEnabled,
+        vibration: settings.classVibrationEnabled,
+      })
+      if (payload === lastHarmonyAlarmPayload) return
+      const status = await harmonyCall<HarmonyReminderStatus>("classReminders.sync", {
+        alarms,
+        liveView: settings.classLiveViewEnabled,
+        vibration: settings.classVibrationEnabled,
+      })
+      if (valid()) useHarmonyReminderStatus.setState({ status })
+      lastHarmonyAlarmPayload = payload
+      return
+    }
     alarms.sort((a, b) => a.alarmId.localeCompare(b.alarmId) || a.alarmTime - b.alarmTime)
     const hash = JSON.stringify(alarms)
     if (hash === lastAlarmHash) return

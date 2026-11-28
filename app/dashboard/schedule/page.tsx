@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import {
   DropdownMenu,
@@ -60,8 +60,10 @@ import { ScheduleTablet } from "./schedule-tablet"
 import { ScheduleMobile } from "./schedule-mobile"
 import { ScheduleDragProvider } from "./schedule-drag"
 import { ScheduleAdjustmentDialog, ScheduleAdjustmentsDialog } from "./schedule-editor-dialogs"
+import { ScheduleWidgetAssistant } from "./schedule-widget-assistant"
 import { syncExamsToWidget, syncScheduleToWidget } from "@/lib/native/widget-bridge"
 import { syncClassAlarmsToNative } from "@/lib/native/notify"
+import { isHarmony } from "@/lib/native/harmony"
 import { useSettingsStore } from "@/lib/stores/settings"
 
 export default function SchedulePage() {
@@ -70,6 +72,7 @@ export default function SchedulePage() {
   const compactMode = useSettingsStore((s) => s.scheduleCompactMode)
   const setCompactMode = useSettingsStore((s) => s.setScheduleCompactMode)
   const widgetSyncReminderHours = useSettingsStore((s) => s.widgetSyncReminderHours)
+  const widgetShowNextDay = useSettingsStore((s) => s.widgetShowNextDaySchedule)
   // null follows the live academic week; a number is an explicit browsing selection.
   const [weekOverride, setWeekOverride] = useState<number | null>(null)
   const [term, setTerm] = useState("")
@@ -234,25 +237,6 @@ export default function SchedulePage() {
     examsQuery.isLoading ||
     examsQuery.isValidating
 
-  // In compact mode, adjust <main> padding-bottom to match the actual nav bar height,
-  // so the content area ends exactly at the nav top edge.
-  useEffect(() => {
-    if (!compactMode || mobileFullscreen) return
-    const main = document.querySelector("main")
-    const nav = document.querySelector('nav[aria-label="Primary"]')
-    if (!main || !nav) return
-    const adjust = () => {
-      main.style.paddingBottom = `${nav.getBoundingClientRect().height}px`
-    }
-    adjust()
-    const observer = new ResizeObserver(adjust)
-    observer.observe(nav)
-    return () => {
-      observer.disconnect()
-      main.style.paddingBottom = ""
-    }
-  }, [compactMode, mobileFullscreen])
-
   const periods = useMemo(() => {
     if (!periodsQuery.data) return []
     return periodsQuery.data.filter(periodIsInUse).sort((a, b) => a.section - b.section)
@@ -286,24 +270,50 @@ export default function SchedulePage() {
     t,
   ])
 
-  useEffect(() => {
-    if (!isDefaultTerm || (!effective.ready && currentWeek)) return
-    syncScheduleToWidget(
-      effective.courses,
+  const syncCurrentSchedule = useCallback(async () => {
+    if (!isDefaultTerm) return
+    const harmony = isHarmony()
+    const widgetCourses = harmony && !effective.ready ? scheduleQuery.data : effective.courses
+    if (!widgetCourses || (!harmony && !effective.ready && currentWeek)) return
+    await syncScheduleToWidget(
+      widgetCourses,
       currentWeek,
       periods,
-      useSettingsStore.getState().widgetSyncReminderHours,
-      useSettingsStore.getState().widgetShowNextDaySchedule,
+      widgetSyncReminderHours,
+      widgetShowNextDay,
       termCalendar
-    ).catch(() => {})
-  }, [isDefaultTerm, effective.ready, effective.courses, currentWeek, periods, termCalendar])
+    )
+  }, [
+    isDefaultTerm,
+    effective.ready,
+    effective.courses,
+    scheduleQuery.data,
+    currentWeek,
+    periods,
+    widgetSyncReminderHours,
+    widgetShowNextDay,
+    termCalendar,
+  ])
+
+  useEffect(() => {
+    void syncCurrentSchedule().catch(() => {})
+  }, [syncCurrentSchedule])
 
   useEffect(() => {
     if (!isDefaultTerm || (!effective.ready && currentWeek)) return
+    if (isHarmony() && (!effective.ready || periodsQuery.data === undefined)) return
     void syncClassAlarmsToNative(effective.courses, currentWeek, periods, termCalendar).catch(
       () => {}
     )
-  }, [isDefaultTerm, effective.ready, effective.courses, currentWeek, periods, termCalendar])
+  }, [
+    isDefaultTerm,
+    effective.ready,
+    effective.courses,
+    currentWeek,
+    periods,
+    periodsQuery.data,
+    termCalendar,
+  ])
 
   useEffect(() => {
     if (!isDefaultTerm || !examsQuery.data) return
@@ -440,23 +450,23 @@ export default function SchedulePage() {
     ]
   )
 
+  // 平板版专用：移动端直接复用 courses，跳过整周过滤与考试块计算
   const filteredCourses = useMemo(() => {
-    if (selectedWeek <= 0) return courses
+    if (isMobile || selectedWeek <= 0) return courses
     return courses.filter((c) => isCourseActiveInWeek(c, selectedWeek))
-  }, [courses, selectedWeek])
+  }, [courses, selectedWeek, isMobile])
   const courseColors = useMemo(() => buildCourseColorMap(courses), [courses])
 
-  const examBlocks = useMemo(
-    () =>
-      computeExamBlocks(
-        examsQuery.data ?? [],
-        periods,
-        weekAnchor,
-        selectedWeek,
-        termCalendar?.startDate
-      ),
-    [examsQuery.data, periods, weekAnchor, selectedWeek, termCalendar?.startDate]
-  )
+  const examBlocks = useMemo(() => {
+    if (isMobile) return []
+    return computeExamBlocks(
+      examsQuery.data ?? [],
+      periods,
+      weekAnchor,
+      selectedWeek,
+      termCalendar?.startDate
+    )
+  }, [isMobile, examsQuery.data, periods, weekAnchor, selectedWeek, termCalendar?.startDate])
 
   const currentWeekday = weekday
 
@@ -640,7 +650,7 @@ export default function SchedulePage() {
                 ? undefined
                 : {
                     minHeight:
-                      "calc(100dvh - 3rem - var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) - var(--mobile-bottom-nav-height, calc(4rem + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))))",
+                      "calc(100dvh - 3rem - var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) - var(--mobile-bottom-nav-height))",
                   }
             }
           >
@@ -722,6 +732,10 @@ export default function SchedulePage() {
       >
         {renderFilterControls("schedule-drawer")}
       </FilterDrawer>
+
+      {isHarmony() && !mobileFullscreen && !editing && !showOriginal && (
+        <ScheduleWidgetAssistant syncSchedule={syncCurrentSchedule} />
+      )}
     </div>
   )
 }

@@ -19,6 +19,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { useSettingsStore, type LandingPage } from "@/lib/stores/settings"
 import { Input } from "@/components/ui/input"
 import { useTranslation } from "@/lib/i18n/use-translation"
+import { requestUserThemeChange, findVisibleThemeOrigin, type ThemePreference } from "@/lib/theme/theme-switch"
 import { logoutActiveProvider, reloginActiveProvider } from "@/providers/provider-service"
 import { isCapacitor, isHarmony } from "@/lib/native/platform"
 import { cn } from "@/lib/utils"
@@ -27,7 +28,7 @@ import { syncWidgetSettingsToWidget } from "@/lib/native/widget-bridge"
 import { checkRateLimit, recordLoginAttempt, rateLimitMessage } from "@/lib/rate-limit"
 import { useUpdateStore } from "@/lib/stores/update"
 import { useTheme } from "next-themes"
-import { setNotificationEnabled } from "@/lib/native/notify"
+import { setNotificationEnabled, useHarmonyReminderStatus } from "@/lib/native/notify"
 import { NotifyPlugin } from "@/lib/native/notify-plugin"
 import {
   LayoutDashboard,
@@ -39,6 +40,7 @@ import {
   Image as ImageIcon,
   Sun,
   Globe,
+  Grid2X2,
   Clock,
   CalendarClock,
   Sparkles,
@@ -51,13 +53,20 @@ import {
   ShieldCheck,
   BarChart3,
   WifiOff,
+  Vibrate,
 } from "lucide-react"
 
 export default function SettingsPage() {
   const router = useRouter()
   const { t, locale, setLocale } = useTranslation()
-  const { theme, setTheme } = useTheme()
+  const { theme } = useTheme()
   const hasUpdate = useUpdateStore((s) => s.hasUpdate)
+
+  /** 从实际选中的主题按钮出发开始液体过渡（兼容键盘选择）。 */
+  function handleThemeSelect(value: string) {
+    if (!value) return
+    requestUserThemeChange(value as ThemePreference, findVisibleThemeOrigin(value))
+  }
 
   const defaultLandingPage = useSettingsStore((s) => s.defaultLandingPage)
   const setDefaultLandingPage = useSettingsStore((s) => s.setDefaultLandingPage)
@@ -76,6 +85,12 @@ export default function SettingsPage() {
   const setNotifyExams = useSettingsStore((s) => s.setNotifyExams)
   const notifyNetworkError = useSettingsStore((s) => s.notifyNetworkError)
   const setNotifyNetworkError = useSettingsStore((s) => s.setNotifyNetworkError)
+  const harmony = isHarmony()
+  const reminderStatus = useHarmonyReminderStatus((s) => s.status)
+  const classLiveViewEnabled = useSettingsStore((s) => s.classLiveViewEnabled)
+  const setClassLiveViewEnabled = useSettingsStore((s) => s.setClassLiveViewEnabled)
+  const classVibrationEnabled = useSettingsStore((s) => s.classVibrationEnabled)
+  const setClassVibrationEnabled = useSettingsStore((s) => s.setClassVibrationEnabled)
   const classReminderEnabled = useSettingsStore((s) => s.classReminderEnabled)
   const epayNotifyEnabled = useSettingsStore((s) => s.epayNotifyEnabled)
   const setEpayNotifyEnabled = useSettingsStore((s) => s.setEpayNotifyEnabled)
@@ -181,6 +196,99 @@ export default function SettingsPage() {
     </div>
   )
 
+  const classReminderControls = (
+    <>
+      <div className="flex items-center gap-3 py-3">
+        <AlarmClock className="size-5 shrink-0 text-muted-foreground" />
+        <div className="flex flex-1 flex-col">
+          <span className="text-sm">{t("settings.classReminderEnabled")}</span>
+          <span className="text-xs text-muted-foreground">
+            {t(harmony ? "settings.harmonyClassReminderHint" : "settings.classReminderHint")}
+          </span>
+        </div>
+        <Switch
+          checked={classReminderEnabled}
+          disabled={notificationPermissionPending}
+          onCheckedChange={(enabled) => void handleNotificationToggle("classes", enabled)}
+        />
+      </div>
+      {classReminderEnabled && (
+        <>
+          {harmony && (
+            <>
+              <div className="flex items-center gap-3 border-t border-border py-3">
+                <Clock className="size-5 shrink-0 text-muted-foreground" />
+                <label htmlFor="class-live-view" className="flex flex-1 flex-col">
+                  <span className="text-sm">{t("settings.harmonyClassLiveView")}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {t("settings.harmonyClassLiveViewHint")}
+                  </span>
+                </label>
+                <Switch
+                  id="class-live-view"
+                  checked={classLiveViewEnabled}
+                  onCheckedChange={setClassLiveViewEnabled}
+                />
+              </div>
+              <div className="flex items-center gap-3 border-t border-border py-3">
+                <Vibrate className="size-5 shrink-0 text-muted-foreground" />
+                <label htmlFor="class-vibration" className="flex-1 text-sm">
+                  {t("settings.classVibration")}
+                </label>
+                <Switch
+                  id="class-vibration"
+                  checked={classVibrationEnabled}
+                  onCheckedChange={setClassVibrationEnabled}
+                />
+              </div>
+              {reminderStatus && (
+                <div
+                  className="space-y-1 border-t border-border py-3 text-xs text-muted-foreground"
+                  role="status"
+                >
+                  <p>
+                    {t("settings.harmonyRemindersScheduled", {
+                      scheduled: reminderStatus.scheduled,
+                      total: reminderStatus.total,
+                    })}
+                  </p>
+                  {reminderStatus.errorCode !== 0 && (
+                    <p>{t("settings.harmonyReminderError", { code: reminderStatus.errorCode })}</p>
+                  )}
+                  {classLiveViewEnabled && reminderStatus.liveErrorCode !== 0 && (
+                    <p>
+                      {t("settings.harmonyLiveViewError", { code: reminderStatus.liveErrorCode })}
+                    </p>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+          <SettingNumberInput
+            icon={Timer}
+            label={t("settings.classReminderMinutes")}
+            value={classReminderMinutes}
+            onChange={setClassReminderMinutes}
+            min={1}
+            max={120}
+            unit={t("settings.minutes")}
+            bordered
+          />
+          <SettingNumberInput
+            icon={CalendarClock}
+            label={t("settings.classReminderDays")}
+            value={classReminderDays}
+            onChange={setClassReminderDays}
+            min={1}
+            max={14}
+            unit={t("settings.days")}
+            bordered
+          />
+        </>
+      )}
+    </>
+  )
+
   return (
     <div className="flex flex-col gap-6">
       <h1 className="text-lg font-semibold">{t("settings.title")}</h1>
@@ -229,6 +337,22 @@ export default function SettingsPage() {
               <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
             </Link>
 
+            {harmony && (
+              <Link
+                href="/dashboard/me/settings/widgets"
+                className="flex items-center gap-3 border-t border-border py-3 transition-colors active:bg-muted/60"
+              >
+                <Grid2X2 className="size-5 shrink-0 text-muted-foreground" />
+                <div className="flex min-w-0 flex-1 flex-col">
+                  <span className="text-sm">{t("settings.widget")}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {t("settings.widgetSettingsDescription")}
+                  </span>
+                </div>
+                <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+              </Link>
+            )}
+
             {/* 主题 */}
             <div className="flex items-center gap-3 border-t border-border py-3">
               <Sun className="size-5 shrink-0 text-muted-foreground" />
@@ -236,17 +360,17 @@ export default function SettingsPage() {
               <ToggleGroup
                 type="single"
                 value={theme ?? "system"}
-                onValueChange={(v) => v && setTheme(v)}
+                onValueChange={handleThemeSelect}
                 variant="outline"
                 size="sm"
               >
-                <ToggleGroupItem value="light" className="text-xs">
+                <ToggleGroupItem value="light" className="text-xs" data-liquid-origin="light">
                   {t("app.themeLight")}
                 </ToggleGroupItem>
-                <ToggleGroupItem value="dark" className="text-xs">
+                <ToggleGroupItem value="dark" className="text-xs" data-liquid-origin="dark">
                   {t("app.themeDark")}
                 </ToggleGroupItem>
-                <ToggleGroupItem value="system" className="text-xs">
+                <ToggleGroupItem value="system" className="text-xs" data-liquid-origin="system">
                   {t("settings.themeAuto")}
                 </ToggleGroupItem>
               </ToggleGroup>
@@ -467,45 +591,16 @@ export default function SettingsPage() {
               <h3 className="flex items-center gap-2 border-t border-border px-0.5 pt-3 pb-0.5 text-xs font-medium text-muted-foreground">
                 {t("settings.classReminderTitle")}
               </h3>
-              <div className="flex items-center gap-3 py-3">
-                <AlarmClock className="size-5 shrink-0 text-muted-foreground" />
-                <div className="flex flex-1 flex-col">
-                  <span className="text-sm">{t("settings.classReminderEnabled")}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {t("settings.classReminderHint")}
-                  </span>
-                </div>
-                <Switch
-                  checked={classReminderEnabled}
-                  disabled={notificationPermissionPending}
-                  onCheckedChange={(enabled) => void handleNotificationToggle("classes", enabled)}
-                />
-              </div>
-              {classReminderEnabled && (
-                <>
-                  <SettingNumberInput
-                    icon={Timer}
-                    label={t("settings.classReminderMinutes")}
-                    value={classReminderMinutes}
-                    onChange={setClassReminderMinutes}
-                    min={1}
-                    max={120}
-                    unit={t("settings.minutes")}
-                    bordered
-                  />
-                  <SettingNumberInput
-                    icon={CalendarClock}
-                    label={t("settings.classReminderDays")}
-                    value={classReminderDays}
-                    onChange={setClassReminderDays}
-                    min={1}
-                    max={14}
-                    unit={t("settings.days")}
-                    bordered
-                  />
-                </>
-              )}
+              {classReminderControls}
             </CardContent>
+          </Card>
+        </Section>
+      )}
+
+      {harmony && (
+        <Section title={t("settings.classReminderTitle")}>
+          <Card>
+            <CardContent className="flex flex-col py-1">{classReminderControls}</CardContent>
           </Card>
         </Section>
       )}
@@ -622,7 +717,7 @@ export default function SettingsPage() {
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <section className="flex flex-col gap-2">
+    <section data-liquid-layout-section="" className="flex flex-col gap-2">
       <h2 className="px-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">
         {title}
       </h2>

@@ -233,6 +233,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     "/dashboard/me/background": t("app.backgroundSettings"),
     "/dashboard/me/settings": t("settings.title"),
     "/dashboard/me/settings/overview": t("overviewLayout.customize"),
+    "/dashboard/me/settings/widgets": t("settings.widget"),
     "/dashboard/me/avatar": t("app.avatarSettings"),
     "/dashboard/me/about": t("about.title"),
   }
@@ -393,7 +394,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           "native-safe-horizontal flex min-w-0 flex-1 flex-col overflow-x-hidden pt-[calc(3rem+var(--safe-area-inset-top,env(safe-area-inset-top,0px)))] md:overflow-auto md:pt-[var(--safe-area-inset-top,env(safe-area-inset-top))] md:pb-[var(--safe-area-inset-bottom,env(safe-area-inset-bottom))]",
           mobileFullscreen
             ? "h-dvh min-h-0 overflow-hidden pb-[var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px))] md:h-auto"
-            : "pb-[var(--mobile-bottom-nav-height,calc(4rem+var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px))))]"
+            : "pb-[var(--mobile-bottom-nav-height)]"
         )}
       >
         <MobileTopBar title={pageTitle} showBack={showBack} />
@@ -461,6 +462,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         </header>
         <div
           key={pathname}
+          data-liquid-route-content=""
           className={cn(
             "flex flex-1 flex-col md:p-8",
             mobileFullscreen

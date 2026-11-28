@@ -131,9 +131,13 @@ describe("Harmony local-only security policy", () => {
     ).toThrow("仅允许直接访问已审核的学校与森空鸟接口")
   })
 
-  it("allows the labor home landing but not writes or unrelated endpoints", () => {
-    expect(() => assertHarmonyRequest("GET", "https://ldxt.ysu.edu.cn")).not.toThrow()
-    expect(() => assertHarmonyRequest("POST", "https://ldxt.ysu.edu.cn/")).toThrow()
+  it("allows the labor landing pages but not writes or unrelated endpoints", () => {
+    for (const path of ["/", "/index.html"]) {
+      const url = `https://ldxt.ysu.edu.cn${path}`
+      expect(() => assertHarmonyRequest("GET", url)).not.toThrow()
+      expect(() => assertHarmonyRequest("POST", url)).toThrow()
+    }
+    expect(() => assertHarmonyRequest("GET", "https://ldxt.ysu.edu.cn/other.html")).toThrow()
     expect(() =>
       assertHarmonyRequest("GET", "https://ldxt.ysu.edu.cn/System/Unknown?ticket=secret")
     ).toThrow("劳动教育接口未获准：/System/Unknown")

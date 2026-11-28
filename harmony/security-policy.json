@@ -351,6 +351,7 @@
       "path": "/publicapp/sys/myyktzd/mySmartCard/loadSmartCardBillMain.do"
     },
     {"origin": "https://ldxt.ysu.edu.cn", "method": "GET", "path": "/"},
+    {"origin": "https://ldxt.ysu.edu.cn", "method": "GET", "path": "/index.html"},
     {"origin": "https://ldxt.ysu.edu.cn", "method": "GET", "path": "/About/UnifiedAuthenticationLogin"},
     {"origin": "https://ldxt.ysu.edu.cn", "method": "GET", "path": "/System/User/Login"},
     {"origin": "https://ldxt.ysu.edu.cn", "method": "GET", "path": "/System/User/LoginRole"},

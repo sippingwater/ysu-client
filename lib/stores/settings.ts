@@ -46,6 +46,8 @@ interface SettingsState {
   notifyExams: boolean
   notifyNetworkError: boolean
   classReminderEnabled: boolean
+  classLiveViewEnabled: boolean
+  classVibrationEnabled: boolean
   classReminderMinutes: number
   classReminderDays: number
   analyticsConsent: boolean
@@ -83,6 +85,8 @@ interface SettingsState {
   setNotifyExams: (v: boolean) => void
   setNotifyNetworkError: (v: boolean) => void
   setClassReminderEnabled: (v: boolean) => void
+  setClassLiveViewEnabled: (v: boolean) => void
+  setClassVibrationEnabled: (v: boolean) => void
   setClassReminderMinutes: (v: number) => void
   setClassReminderDays: (v: number) => void
   setAnalyticsConsent: (v: boolean) => void
@@ -123,6 +127,8 @@ export const useSettingsStore = create<SettingsState>()(
       notifyExams: true,
       notifyNetworkError: false,
       classReminderEnabled: false,
+      classLiveViewEnabled: false,
+      classVibrationEnabled: false,
       classReminderMinutes: 15,
       classReminderDays: 7,
       analyticsConsent: false,
@@ -160,6 +166,8 @@ export const useSettingsStore = create<SettingsState>()(
       setNotifyExams: (notifyExams) => set({ notifyExams }),
       setNotifyNetworkError: (notifyNetworkError) => set({ notifyNetworkError }),
       setClassReminderEnabled: (classReminderEnabled) => set({ classReminderEnabled }),
+      setClassLiveViewEnabled: (classLiveViewEnabled) => set({ classLiveViewEnabled }),
+      setClassVibrationEnabled: (classVibrationEnabled) => set({ classVibrationEnabled }),
       setClassReminderMinutes: (classReminderMinutes) => set({ classReminderMinutes }),
       setClassReminderDays: (classReminderDays) => set({ classReminderDays }),
       setAnalyticsConsent: (analyticsConsent) => set({ analyticsConsent }),

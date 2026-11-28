@@ -69,8 +69,9 @@ export async function resetActiveProvider(): Promise<void> {
 
 export async function logoutActiveProvider(): Promise<void> {
   authOperation++
-  stopNotify()
+  const notifications = stopNotify()
   await getActiveProvider().logout()
+  await notifications
   activeInitializePromise = null
 }
 

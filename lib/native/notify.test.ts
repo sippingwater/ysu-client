@@ -281,6 +281,25 @@ describe("school-time class alarms", () => {
     ])
   })
 
+  it("keeps the entire ongoing class for Harmony after its notification has fired", () => {
+    vi.setSystemTime(new Date("2026-09-07T10:45:00+08:00"))
+    const mondayClass = { ...course, weekDay: 1 }
+    const classPeriods = [
+      { ...periods[0]!, endTime: "10:40" },
+      { section: 2, startTime: "10:50", endTime: "11:30", isInUse: true },
+    ]
+    expect(notify.computeClassAlarms([mondayClass], week, classPeriods, 15, 1)).toEqual([])
+    expect(
+      notify.computeClassAlarms([mondayClass], week, classPeriods, 15, 1, calendar, true)
+    ).toMatchObject([
+      {
+        alarmTime: Date.parse("2026-09-07T09:45:00+08:00"),
+        startsAt: Date.parse("2026-09-07T10:00:00+08:00"),
+        endsAt: Date.parse("2026-09-07T11:30:00+08:00"),
+      },
+    ])
+  })
+
   it("does not treat a dated offline snapshot as the current week at first sync", async () => {
     vi.setSystemTime(new Date("2026-09-14T08:00:00+08:00"))
     settings.setState({ classReminderEnabled: true })

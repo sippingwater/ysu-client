@@ -109,6 +109,101 @@ interface Gesture {
   edgeAt: number
 }
 
+interface CachedColumn {
+  left: number
+  right: number
+  date: string
+  /** 该列实际存在的节次编号（升序），保留午休间隔与缺失节次。 */
+  sections: number[]
+}
+
+interface CachedRow {
+  section: number
+  top: number
+  bottom: number
+}
+
+/** 拖拽启动时一次性捕获的网格几何快照，帧内命中测试全部基于它。 */
+interface CachedGrid {
+  week: number
+  grid: HTMLElement
+  gridWidth: number
+  gridHeight: number
+  /** 实际滚动容器；null 表示滚动发生在文档视口。 */
+  scroll: HTMLElement | null
+  /** 滚动容器在捕获时刻的视口上下边界（拖拽期间保持不变）。 */
+  scrollCapTop: number
+  scrollCapBottom: number
+  capturedScrollTop: number
+  capturedWindowY: number
+  hostLeft: number
+  hostRight: number
+  gridTop: number
+  gridBottom: number
+  columns: CachedColumn[]
+  rows: CachedRow[]
+}
+
+/**
+ * 捕获当前周网格的几何快照：7 列边界、各节次行边界与日期。只在拖拽启动、
+ * 切周或网格尺寸变化时调用一次，拖拽帧内不再查询或读取布局。
+ */
+function measureGrid(host: HTMLElement, week: number): CachedGrid | null {
+  const grid = Array.from(
+    host.querySelectorAll<HTMLElement>(`[data-schedule-grid="${week}"]`)
+  ).find((el) => el.getBoundingClientRect().width > 0)
+  if (!grid) return null
+  let scroll: HTMLElement | null = grid.parentElement
+  while (
+    scroll &&
+    !(
+      scroll.scrollHeight > scroll.clientHeight &&
+      /auto|scroll/.test(getComputedStyle(scroll).overflowY)
+    )
+  )
+    scroll = scroll.parentElement
+  const scrollRect = scroll?.getBoundingClientRect()
+  const hostRect = host.getBoundingClientRect()
+  const gridRect = grid.getBoundingClientRect()
+  const columns = new Map<number, CachedColumn>()
+  const rows = new Map<number, CachedRow>()
+  for (const cell of grid.querySelectorAll<HTMLElement>("[data-schedule-section]")) {
+    const rect = cell.getBoundingClientRect()
+    if (rect.width <= 0 && rect.height <= 0) continue
+    const section = Number(cell.dataset.scheduleSection)
+    const left = Math.round(rect.left)
+    let column = columns.get(left)
+    if (!column) {
+      column = {
+        left: rect.left,
+        right: rect.right,
+        date: cell.dataset.scheduleDate ?? "",
+        sections: [],
+      }
+      columns.set(left, column)
+    }
+    column.sections.push(section)
+    if (!rows.has(section)) rows.set(section, { section, top: rect.top, bottom: rect.bottom })
+  }
+  return {
+    week,
+    grid,
+    gridWidth: gridRect.width,
+    gridHeight: gridRect.height,
+    scroll,
+    scrollCapTop: Math.max(0, scrollRect?.top ?? 0),
+    scrollCapBottom: Math.min(window.innerHeight, scrollRect?.bottom ?? window.innerHeight),
+    capturedScrollTop: scroll?.scrollTop ?? 0,
+    capturedWindowY: window.scrollY,
+    hostLeft: Math.max(0, hostRect.left),
+    hostRight: Math.min(window.innerWidth, hostRect.right),
+    gridTop: gridRect.top,
+    gridBottom: gridRect.bottom,
+    columns: [...columns.values()].sort((a, b) => a.left - b.left),
+    rows: [...rows.values()].sort((a, b) => a.top - b.top),
+  }
+}
+
 /** Native capture listeners let a long press claim touch movement without disabling early scrolling. */
 export function ScheduleDragProvider(props: ScheduleDragProviderProps) {
   const { t } = useTranslation()
@@ -152,14 +247,54 @@ export function ScheduleDragProvider(props: ScheduleDragProviderProps) {
     if (!props.enabled) return
     let timer: ReturnType<typeof setTimeout> | undefined
     let frame = 0
+    let frameScheduled = false
+    let lastFrameAt = 0
     let destination: ScheduleDrop | null = null
     let labelKey = ""
+    let previewKey = ""
     let touchTarget: Element | null = null
+    /** 网格几何快照；拖拽帧内只读 scrollTop，不查询 DOM、不读布局。 */
+    let cache: CachedGrid | null = null
+
+    const resizeObserver = new ResizeObserver((observed) => {
+      const c = cache
+      if (!c) return
+      const entry = observed.find((e) => e.target === c.grid)
+      if (!entry) return
+      if (
+        Math.abs(entry.contentRect.width - c.gridWidth) < 1 &&
+        Math.abs(entry.contentRect.height - c.gridHeight) < 1
+      )
+        return
+      // 旋转 / 紧凑模式等改变网格尺寸时作废快照，下一帧重新测量。
+      cache = null
+      if (gesture.current?.active) scheduleFrame()
+    })
+
+    function scheduleFrame() {
+      if (frameScheduled || !gesture.current?.active) return
+      frameScheduled = true
+      frame = requestAnimationFrame(tick)
+    }
+
+    function tick() {
+      frameScheduled = false
+      const now = performance.now()
+      const dt = lastFrameAt > 0 ? Math.min(now - lastFrameAt, 64) : 16
+      lastFrameAt = now
+      if (update(true, dt) && gesture.current?.active) scheduleFrame()
+    }
 
     function finish(commit: boolean) {
       const g = gesture.current
       clearTimeout(timer)
-      cancelAnimationFrame(frame)
+      if (frameScheduled) {
+        cancelAnimationFrame(frame)
+        frameScheduled = false
+      }
+      resizeObserver.disconnect()
+      cache = null
+      previewKey = ""
       if (touchTarget) {
         touchTarget.removeEventListener("touchmove", move, true)
         touchTarget.removeEventListener("touchend", end, true)
@@ -179,131 +314,152 @@ export function ScheduleDragProvider(props: ScheduleDragProviderProps) {
       if (commit && drop && latest.current.enabled) latest.current.onDrop(drop)
     }
 
-    function update(navigate: boolean) {
+    /** 仅在"有目标 → 无目标"切换时隐藏预览，避免每帧切换 display 触发样式重算。 */
+    function hidePreview() {
+      if (preview.current && previewKey !== "") {
+        preview.current.style.display = "none"
+        previewKey = ""
+      }
+    }
+
+    /** 返回 true 表示帧循环需要继续（边缘翻页停留、自动滚动或网格尚未提交）。 */
+    function update(navigate: boolean, dt = 16): boolean {
       const g = gesture.current
       const host = root.current
-      if (!g?.active || !host) return
+      if (!g?.active || !host) return false
+      // 先集中写入：浮层跟随指针。后续几何全部来自快照，写入与读取不再交错。
       if (overlay.current)
         overlay.current.style.transform = `translate3d(${Math.min(g.x + 12, window.innerWidth - 188)}px, ${Math.max(8, g.y - 60)}px, 0)`
       const { selectedWeek, totalWeeks } = latest.current
-      const grid = Array.from(
-        host.querySelectorAll<HTMLElement>(`[data-schedule-grid="${selectedWeek}"]`)
-      ).find((el) => el.getBoundingClientRect().width > 0)
+      // 惰性测量：首次激活、切周或几何作废后重新捕获。
+      if (!cache || cache.week !== selectedWeek) {
+        resizeObserver.disconnect()
+        cache = measureGrid(host, selectedWeek)
+        if (cache) resizeObserver.observe(cache.grid)
+      }
       destination = null
-      if (preview.current) preview.current.style.display = "none"
-      if (grid) {
-        const gridRect = grid.getBoundingClientRect()
-        const hostRect = host.getBoundingClientRect()
-        const left = Math.max(0, hostRect.left)
-        const right = Math.min(window.innerWidth, hostRect.right)
-        const withinY =
-          g.y >= Math.max(0, gridRect.top) && g.y <= Math.min(window.innerHeight, gridRect.bottom)
-        if (navigate) {
-          const rawEdge =
-            g.moved && withinY && g.x >= left - 16 && g.x < left + 30
-              ? -1
-              : g.moved && withinY && g.x > right - 30 && g.x <= right + 16
-                ? 1
-                : 0
-          const edge =
-            selectedWeek + rawEdge >= 1 && selectedWeek + rawEdge <= totalWeeks ? rawEdge : 0
-          const now = performance.now()
-          if (edge !== g.edge) {
-            g.edge = edge
-            g.edgeAt = now
-            setEdgeDirection(edge)
-          }
-          if (edge && now - g.edgeAt >= 600) {
-            g.edgeAt = now + 250
-            if (selectedWeek + edge >= 1 && selectedWeek + edge <= totalWeeks)
-              latest.current.onShiftWeek(edge)
-          }
-          // Scroll the actual scroll container, falling back to the document viewport.
-          let scrollParent: HTMLElement | null = grid.parentElement
-          while (
-            scrollParent &&
-            !(
-              scrollParent.scrollHeight > scrollParent.clientHeight &&
-              /auto|scroll/.test(getComputedStyle(scrollParent).overflowY)
-            )
-          )
-            scrollParent = scrollParent.parentElement
-          const scrollRect = scrollParent?.getBoundingClientRect()
-          const top = Math.max(0, scrollRect?.top ?? 0)
-          const bottom = Math.min(window.innerHeight, scrollRect?.bottom ?? window.innerHeight)
-          if (g.x >= left && g.x <= right) {
-            const dy = g.y < top + 48 ? -10 : g.y > bottom - 48 ? 10 : 0
-            if (dy) (scrollParent ?? document.scrollingElement)?.scrollBy(0, dy)
+      // 新周网格尚未提交（刚触发边缘翻页）：下一帧重试。
+      if (!cache) {
+        hidePreview()
+        return true
+      }
+      // 普通滚动通过偏移增量修正快照坐标。
+      const capturedDy =
+        (cache.scroll ? cache.scroll.scrollTop - cache.capturedScrollTop : 0) +
+        (window.scrollY - cache.capturedWindowY)
+      const withinY =
+        g.y >= Math.max(0, cache.gridTop + capturedDy) &&
+        g.y <= Math.min(window.innerHeight, cache.gridBottom + capturedDy)
+      let appliedScroll = 0
+      let keepTicking = false
+      if (navigate) {
+        const rawEdge =
+          g.moved && withinY && g.x >= cache.hostLeft - 16 && g.x < cache.hostLeft + 30
+            ? -1
+            : g.moved && withinY && g.x > cache.hostRight - 30 && g.x <= cache.hostRight + 16
+              ? 1
+              : 0
+        const edge =
+          selectedWeek + rawEdge >= 1 && selectedWeek + rawEdge <= totalWeeks ? rawEdge : 0
+        const now = performance.now()
+        if (edge !== g.edge) {
+          g.edge = edge
+          g.edgeAt = now
+          setEdgeDirection(edge)
+        }
+        if (edge && now - g.edgeAt >= 600) {
+          g.edgeAt = now + 250
+          if (selectedWeek + edge >= 1 && selectedWeek + edge <= totalWeeks)
+            latest.current.onShiftWeek(edge)
+        }
+        // 边缘停留靠帧循环计时，需持续 tick。
+        if (edge) keepTicking = true
+        // 自动滚动按经过时间计算位移，速度与刷新率无关。
+        if (g.x >= cache.hostLeft && g.x <= cache.hostRight) {
+          const direction =
+            g.y < cache.scrollCapTop + 48 ? -1 : g.y > cache.scrollCapBottom - 48 ? 1 : 0
+          if (direction) {
+            appliedScroll = direction * 0.6 * dt
+            ;(cache.scroll ?? document.scrollingElement)?.scrollBy(0, appliedScroll)
+            keepTicking = true
           }
         }
-        const cells = Array.from(grid.querySelectorAll<HTMLElement>("[data-schedule-section]"))
-        const column = cells.filter((cell) => {
-          const r = cell.getBoundingClientRect()
-          return g.x >= r.left && g.x < r.right
+      }
+      const hitDy = capturedDy + appliedScroll
+      const column = cache.columns.find((c) => g.x >= c.left && g.x < c.right)
+      if (column && withinY && cache.rows.length > 0) {
+        // 垂直距离最近的节次行；并列时取更靠上的一行。
+        let nearest = cache.rows[0]!
+        let bestDist = Infinity
+        for (const row of cache.rows) {
+          const top = row.top + hitDy
+          const bottom = row.bottom + hitDy
+          const distance = g.y < top ? top - g.y : g.y > bottom ? g.y - bottom : 0
+          if (distance < bestDist) {
+            bestDist = distance
+            nearest = row
+          }
+        }
+        const date = column.date
+        const start = g.selection.kind === "day" ? 1 : nearest.section
+        const course = g.selection.courses[0]
+        const end =
+          g.selection.kind === "day"
+            ? column.sections[column.sections.length - 1]!
+            : start + course.endSection - course.startSection
+        const firstRow =
+          g.selection.kind === "day"
+            ? cache.rows.find((row) => row.section === column.sections[0])
+            : nearest
+        const lastRow = cache.rows.find((row) => row.section === end)
+        const sourceNoop =
+          date === g.selection.date &&
+          (g.selection.kind === "day" || start === course.startSection)
+        const sections = new Set(column.sections)
+        const spans =
+          g.selection.kind === "day"
+            ? g.selection.courses.map((item) => [item.startSection, item.endSection])
+            : [[start, end]]
+        const complete = spans.every(([spanStart, spanEnd]) => {
+          for (let section = spanStart; section <= spanEnd; section++)
+            if (!sections.has(section)) return false
+          return true
         })
-        if (column.length && withinY) {
-          const nearest = column.reduce((a, b) => {
-            const ar = a.getBoundingClientRect(),
-              br = b.getBoundingClientRect()
-            const distance = (r: DOMRect) =>
-              g.y < r.top ? r.top - g.y : g.y > r.bottom ? g.y - r.bottom : 0
-            return distance(ar) <= distance(br) ? a : b
-          })
-          const date = nearest.dataset.scheduleDate!
-          const start = g.selection.kind === "day" ? 1 : Number(nearest.dataset.scheduleSection)
-          const course = g.selection.courses[0]
-          const end =
-            g.selection.kind === "day"
-              ? Number(column[column.length - 1].dataset.scheduleSection)
-              : start + course.endSection - course.startSection
-          const first = g.selection.kind === "day" ? column[0] : nearest
-          const last = column.find((cell) => Number(cell.dataset.scheduleSection) === end)
-          const sourceNoop =
-            date === g.selection.date &&
-            (g.selection.kind === "day" || start === course.startSection)
-          const sections = new Set(column.map((cell) => Number(cell.dataset.scheduleSection)))
-          const spans =
-            g.selection.kind === "day"
-              ? g.selection.courses.map((item) => [item.startSection, item.endSection])
-              : [[start, end]]
-          const complete = spans.every(([spanStart, spanEnd]) => {
-            for (let section = spanStart; section <= spanEnd; section++)
-              if (!sections.has(section)) return false
-            return true
-          })
-          const valid = !!last && complete && !sourceNoop
-          if (valid)
-            destination = { selection: g.selection, targetDate: date, targetStartSection: start }
-          if (preview.current) {
-            const a = first.getBoundingClientRect(),
-              b = (last ?? first).getBoundingClientRect()
+        const valid = !!lastRow && complete && !sourceNoop
+        if (valid)
+          destination = { selection: g.selection, targetDate: date, targetStartSection: start }
+        if (preview.current && firstRow) {
+          const top = firstRow.top + hitDy
+          const bottom = (lastRow ?? firstRow).bottom + hitDy
+          const key = `${date}|${start}|${valid}|${Math.round(top)}|${Math.round(bottom - top)}|${Math.round(column.left)}`
+          if (key !== previewKey) {
+            previewKey = key
             Object.assign(preview.current.style, {
               display: "block",
-              left: `${a.left}px`,
-              top: `${a.top}px`,
-              width: `${a.width}px`,
-              height: `${b.bottom - a.top}px`,
+              left: `${column.left}px`,
+              top: `${top}px`,
+              width: `${column.right - column.left}px`,
+              height: `${bottom - top}px`,
               borderColor: valid ? "var(--primary)" : "var(--destructive)",
               background: valid
                 ? "color-mix(in srgb, var(--primary) 15%, transparent)"
                 : "color-mix(in srgb, var(--destructive) 12%, transparent)",
             })
           }
-          const key = `${date}:${start}:${valid}`
-          if (key !== labelKey) {
-            labelKey = key
-            setTargetLabel({ date, section: start, valid })
-          }
-        } else if (labelKey) {
+        }
+        const key = `${date}:${start}:${valid}`
+        if (key !== labelKey) {
+          labelKey = key
+          setTargetLabel({ date, section: start, valid })
+        }
+      } else {
+        hidePreview()
+        if (labelKey) {
           labelKey = ""
           setTargetLabel(null)
         }
       }
-    }
-
-    function animate() {
-      update(true)
-      if (gesture.current?.active) frame = requestAnimationFrame(animate)
+      return keepTicking
     }
 
     function activate() {
@@ -311,7 +467,8 @@ export function ScheduleDragProvider(props: ScheduleDragProviderProps) {
       if (!g || !latest.current.enabled) return
       g.active = true
       setActive(g.selection)
-      frame = requestAnimationFrame(animate)
+      lastFrameAt = performance.now()
+      scheduleFrame()
     }
 
     function begin(event: MouseEvent | TouchEvent) {
@@ -395,6 +552,8 @@ export function ScheduleDragProvider(props: ScheduleDragProviderProps) {
       if (g.active) {
         event.preventDefault()
         event.stopPropagation()
+        // 同一帧最多处理一次移动；手指静止时不再调度新帧。
+        scheduleFrame()
       }
     }
 
@@ -418,7 +577,11 @@ export function ScheduleDragProvider(props: ScheduleDragProviderProps) {
       if (g.active) {
         event.preventDefault()
         event.stopPropagation()
-        cancelAnimationFrame(frame)
+        if (frameScheduled) {
+          cancelAnimationFrame(frame)
+          frameScheduled = false
+        }
+        // 松手时用最终坐标基于快照重算落点。
         update(false)
       }
       const dayTap = g.active && g.touchId !== null && g.selection.kind === "day" && !g.moved
@@ -452,6 +615,7 @@ export function ScheduleDragProvider(props: ScheduleDragProviderProps) {
     return () => {
       cancel()
       cancelGesture.current = null
+      resizeObserver.disconnect()
       document.removeEventListener("mousedown", begin, true)
       document.removeEventListener("touchstart", begin, true)
       document.removeEventListener("mousemove", move, true)

@@ -6,6 +6,8 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { RequestPolicy } from '../security/RequestPolicy';
 import { SecureStore } from '../security/SecureStore';
 import { WindowSafeArea } from '../WindowAppearance';
+import { ClassAlarm, ClassReminderBridge, ClassReminderStatus } from '../reminders/ClassReminders';
+import { ScheduleWidgetBridge } from '../widgets/ScheduleWidget';
 
 interface Params {
   url?: string;
@@ -16,11 +18,21 @@ interface Params {
   key?: string;
   value?: string;
   theme?: string;
+  alarms?: ClassAlarm[];
+  liveView?: boolean;
+  vibration?: boolean;
+  scheduleSnapshot?: string;
+  examSnapshot?: string;
+  exam?: boolean;
+  compact?: boolean;
+  syncReminderHours?: number;
+  showNextDaySchedule?: boolean;
 }
 interface Message { id: string; method: string; params: Params; }
 interface NativeResponse { status: number; headers: Record<string, string | string[]>; bodyBase64: string; }
 interface SecretResponse { value: string | null; }
-interface Reply { id: string; ok: boolean; data?: NativeResponse | SecretResponse | WindowSafeArea | boolean; error?: string; }
+interface Reply { id: string; ok: boolean;
+  data?: NativeResponse | SecretResponse | WindowSafeArea | ClassReminderStatus | boolean; error?: string; }
 
 /** Only fixed descriptions and numeric system codes may cross into the page. */
 class RequestFailure extends Error {
@@ -40,14 +52,19 @@ export class NativeBridge {
   private active: Set<string> = new Set();
   private setTheme?: (dark: boolean) => Promise<void>;
   private getSafeArea?: () => Promise<WindowSafeArea>;
+  private classReminders?: ClassReminderBridge;
+  private scheduleWidget?: ScheduleWidgetBridge;
 
   constructor(controller: webview.WebviewController) { this.controller = controller; }
 
   initialize(manager: resourceManager.ResourceManager, setTheme?: (dark: boolean) => Promise<void>,
-    getSafeArea?: () => Promise<WindowSafeArea>): void {
+    getSafeArea?: () => Promise<WindowSafeArea>, classReminders?: ClassReminderBridge,
+    scheduleWidget?: ScheduleWidgetBridge): void {
     this.policy = new RequestPolicy(manager);
     this.setTheme = setTheme;
     this.getSafeArea = getSafeArea;
+    this.classReminders = classReminders;
+    this.scheduleWidget = scheduleWidget;
   }
 
   private trusted(): boolean {
@@ -83,6 +100,45 @@ export class NativeBridge {
 
   private async dispatch(message: Message): Promise<Reply> {
     const params = message.params;
+    if (this.scheduleWidget) {
+      if (message.method === 'scheduleWidget.openManager') {
+        this.scheduleWidget.openManager(params.compact === true, params.exam === true);
+        return { id: message.id, ok: true };
+      }
+      if (message.method === 'scheduleWidget.sync' && typeof params.scheduleSnapshot === 'string') {
+        await this.scheduleWidget.sync(params.scheduleSnapshot);
+        return { id: message.id, ok: true };
+      }
+      if (message.method === 'examWidget.sync' && typeof params.examSnapshot === 'string') {
+        await this.scheduleWidget.sync(params.examSnapshot, true);
+        return { id: message.id, ok: true };
+      }
+      if (message.method === 'scheduleWidget.settings' && typeof params.syncReminderHours === 'number' &&
+        typeof params.showNextDaySchedule === 'boolean') {
+        await this.scheduleWidget.setPreferences(params.syncReminderHours, params.showNextDaySchedule);
+        return { id: message.id, ok: true };
+      }
+      if (message.method === 'scheduleWidget.clear') {
+        await this.scheduleWidget.clear();
+        return { id: message.id, ok: true };
+      }
+    }
+    if (this.classReminders) {
+      if (message.method === 'classReminders.checkPermission') {
+        return { id: message.id, ok: true, data: await this.classReminders.checkPermission() };
+      }
+      if (message.method === 'classReminders.requestPermission') {
+        return { id: message.id, ok: true, data: await this.classReminders.requestPermission() };
+      }
+      if (message.method === 'classReminders.sync' && Array.isArray(params.alarms)) {
+        return { id: message.id, ok: true,
+          data: await this.classReminders.sync(params.alarms, params.liveView === true, params.vibration === true) };
+      }
+      if (message.method === 'classReminders.cancel') {
+        await this.classReminders.cancel();
+        return { id: message.id, ok: true };
+      }
+    }
     if (message.method === 'appearance.getSafeArea' && this.getSafeArea) {
       return { id: message.id, ok: true, data: await this.getSafeArea() };
     }

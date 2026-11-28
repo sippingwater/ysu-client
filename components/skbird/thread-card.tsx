@@ -1,5 +1,6 @@
 "use client"
 
+import { memo } from "react"
 import Link from "next/link"
 import { BadgeCheck, Eye, MessageSquare, ThumbsUp } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
@@ -9,7 +10,8 @@ import { skbirdImageUrl } from "@/lib/extras/skbird/client"
 import { isCertThread, type SkbirdThread } from "@/lib/extras/skbird/types"
 import { SkbirdImage } from "./skbird-image"
 
-export function SkbirdThreadCard({
+/** memo：feed 页的输入/筛选状态变化不改变帖子数据时跳过整卡重渲染。 */
+export const SkbirdThreadCard = memo(function SkbirdThreadCard({
   thread,
   onOpen,
 }: {
@@ -97,4 +99,4 @@ export function SkbirdThreadCard({
       </Card>
     </Link>
   )
-}
+})

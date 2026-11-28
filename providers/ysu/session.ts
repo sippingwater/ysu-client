@@ -167,9 +167,11 @@ export async function resetSession(): Promise<void> {
       // Stop all notification services on logout
       stopNotify()
       // Clear account-specific data kept by home-screen widgets.
-      void clearWidgetDataFromNative()
-      if (isHarmony()) await removeCASTGC()
-      else await removeCASTGC().catch(() => {})
+      const widgetCleanup = clearWidgetDataFromNative()
+      if (isHarmony()) {
+        await widgetCleanup
+        await removeCASTGC()
+      } else await removeCASTGC().catch(() => {})
     }
   })
 }
